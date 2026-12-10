@@ -16,6 +16,7 @@ import type { RunContext } from '../src/providers/types';
 const cores: Core[] = [];
 afterEach(() => {
   vi.unstubAllGlobals();
+  vi.restoreAllMocks();
   while (cores.length) cores.pop()!.close();
 });
 
@@ -896,6 +897,87 @@ describe('平台媒体模型与生成', () => {
     expect(body).toMatchObject({ seconds: '5', ratio: '16:9', resolution: '720P' });
     expect(body).not.toHaveProperty('size');
     expect(urls.some((u) => u.endsWith('/v1/videos/vid1/content'))).toBe(true);
+  });
+
+  it('视频超过 10 分钟仍在生成：不判失败，自动延长等待并小字提示耐心等待', async () => {
+    const core = await makeFssCore();
+    fakeLogin(core);
+    /* 用可控时钟把「已等待 11 分钟」演出来，不真等 */
+    let now = Date.now();
+    vi.spyOn(Date, 'now').mockImplementation(() => now);
+    let polls = 0;
+    const etas: string[] = [];
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (url: string) => {
+        const u = String(url);
+        if (isCatalog(u)) return jsonRes(200, CATALOG);
+        if (u.endsWith('/app/llm-keys')) return jsonRes(200, { key: 'sk-test', keyId: 'k1', expiresAt: null });
+        if (u.endsWith('/v1/videos')) return jsonRes(200, { id: 'vid-slow', status: 'queued' });
+        if (u.endsWith('/v1/videos/vid-slow/content')) return new Response(Buffer.from('mp4'), { status: 200, headers: { 'Content-Type': 'video/mp4' } });
+        if (u.endsWith('/v1/videos/vid-slow')) {
+          polls += 1;
+          if (polls === 2) now += 11 * 60_000;
+          return jsonRes(200, { id: 'vid-slow', status: polls < 3 ? 'in_progress' : 'completed', seconds: 5 });
+        }
+        return jsonRes(404, { error: { message: 'unexpected' } });
+      }),
+    );
+    const model = platformMediaModels(CATALOG.data as never).find((m) => m.type === 'video')!;
+    const job = {
+      id: 'j-slow', name: 't', type: 'video' as const, ws: 'w1', model: model.id, prompt: '慢工出细活', refs: [],
+      ratio: '16:9', dur: 5, vres: '720p', cost: 0, status: 'running' as const, createdAt: 0, results: [],
+    };
+    const ctx: RunContext = {
+      signal: new AbortController().signal,
+      progress: (_p, eta) => {
+        if (eta) etas.push(eta);
+      },
+      save: async (_buf, mime) => ({ src: '/files/media/x.mp4', mime }),
+      resolveRef: async () => null,
+      setUpstream: () => {},
+    };
+    const out = await core.platformMedia.run(job, model, ctx);
+    expect(out).toHaveLength(1);
+    expect(etas.some((s) => s.includes('已自动延长等待') && s.includes('11 分钟') && s.includes('耐心等待'))).toBe(true);
+  });
+
+  it('视频到 60 分钟兜底上限才判超时失败', async () => {
+    const core = await makeFssCore();
+    fakeLogin(core);
+    let now = Date.now();
+    /* 时钟要往前拨 61 分钟，别让登录态先过期 */
+    (core.accounts as unknown as { tokens: { expiresAt: number } }).tokens.expiresAt = now + 24 * 3600_000;
+    vi.spyOn(Date, 'now').mockImplementation(() => now);
+    let polls = 0;
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (url: string) => {
+        const u = String(url);
+        if (isCatalog(u)) return jsonRes(200, CATALOG);
+        if (u.endsWith('/app/llm-keys')) return jsonRes(200, { key: 'sk-test', keyId: 'k1', expiresAt: null });
+        if (u.endsWith('/v1/videos')) return jsonRes(200, { id: 'vid-stuck', status: 'queued' });
+        if (u.endsWith('/v1/videos/vid-stuck')) {
+          polls += 1;
+          if (polls === 2) now += 61 * 60_000;
+          return jsonRes(200, { id: 'vid-stuck', status: 'in_progress' });
+        }
+        return jsonRes(404, { error: { message: 'unexpected' } });
+      }),
+    );
+    const model = platformMediaModels(CATALOG.data as never).find((m) => m.type === 'video')!;
+    const job = {
+      id: 'j-stuck', name: 't', type: 'video' as const, ws: 'w1', model: model.id, prompt: '挂死任务', refs: [],
+      ratio: '16:9', dur: 5, vres: '720p', cost: 0, status: 'running' as const, createdAt: 0, results: [],
+    };
+    const ctx: RunContext = {
+      signal: new AbortController().signal,
+      progress: () => {},
+      save: async (_buf, mime) => ({ src: '/files/media/x.mp4', mime }),
+      resolveRef: async () => null,
+      setUpstream: () => {},
+    };
+    await expect(core.platformMedia.run(job, model, ctx)).rejects.toMatchObject({ code: 'E-NET-05', message: expect.stringContaining('60 分钟') });
   });
 
   it('竖版 9:16：只传 ratio + resolution，不同时传 size', async () => {

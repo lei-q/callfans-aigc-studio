@@ -16,7 +16,8 @@ import { ProviderError, type Provider, type ProviderOutput, type RunContext } fr
    - 视频：POST /v1/videos（文生视频用 JSON 传 model / prompt / seconds / size / ratio / resolution；
            有首帧时改用 multipart：网关会忽略 ratio / size，所以在本地把首帧裁成目标画幅后
            用 input_reference 上传，resolution 仍照常透传）
-           → 原样保存返回的 id → 每 3–5 秒 GET /v1/videos/{id}（最多 10 分钟）
+           → 原样保存返回的 id → 每 3–5 秒 GET /v1/videos/{id}（超过 10 分钟不判失败，
+             自动延长等待并小字提示耐心等待；60 分钟兜底上限）
            → GET /v1/videos/{id}/content 取 mp4
    - 语音：POST /v1/audio/speech（OpenAI 兼容），二进制音频落本机
    创建成功（200）即已按用量计费，失败也不退：失败后绝不自动重建。
@@ -168,7 +169,10 @@ export async function fitFirstFrame(
   }
 }
 
-const VIDEO_TIMEOUT_MS = 10 * 60_000;
+/** 超过这个时长仍在生成：不判失败，自动延长等待，小字提示用户耐心等待 */
+const VIDEO_WAIT_HINT_MS = 10 * 60_000;
+/** 兜底上限：任务真挂死（平台一直不报完成 / 失败）时不能永远等下去 */
+const VIDEO_TIMEOUT_MS = 60 * 60_000;
 const VIDEO_POLL_MS = 4000;
 
 interface ImageReply {
@@ -597,10 +601,20 @@ export class PlatformMediaProvider implements Provider {
         );
       }
       if (Date.now() >= deadline) {
-        throw new ProviderError('E-NET-05', '视频生成超过 10 分钟仍未完成', '平台已按秒计费且失败不退；确认后再到任务记录里手动重跑');
+        throw new ProviderError('E-NET-05', '视频生成超过 60 分钟仍未完成', '平台已按秒计费且失败不退；确认后再到任务记录里手动重跑');
       }
-      const p = st === 'queued' || st === 'pending' || st === 'submitted' ? 6 : Math.min(92, 10 + Math.round(((Date.now() - t0) / total) * 82));
-      ctx.progress(p, st === 'queued' || st === 'pending' || st === 'submitted' ? '平台排队中…' : '平台生成中…');
+      const queued = st === 'queued' || st === 'pending' || st === 'submitted';
+      const p = queued ? 6 : Math.min(92, 10 + Math.round(((Date.now() - t0) / total) * 82));
+      /* 超过 10 分钟任务仍在进行：多半是上游慢而不是挂了，自动延长等待，
+         用进度小字告诉用户已等多久、不必取消重跑（重跑会再次计费） */
+      const elapsed = Date.now() - t0;
+      const eta =
+        elapsed >= VIDEO_WAIT_HINT_MS
+          ? `平台${queued ? '排队' : '生成'}中…已等待 ${Math.floor(elapsed / 60_000)} 分钟，已自动延长等待，请耐心等待`
+          : queued
+            ? '平台排队中…'
+            : '平台生成中…';
+      ctx.progress(p, eta);
       await sleep(this.pollMs, ctx.signal).catch(() => {
         throw abortError();
       });
