@@ -63,7 +63,12 @@ export const resultById = (s: State, id?: string | null) => (id ? s.results.find
 export const jobById = (s: State, id?: string | null) => (id ? s.jobs.find((j) => j.id === id) : undefined);
 export const resultsOfJob = (s: State, j: Job) => j.results.map((id) => resultById(s, id)).filter((r): r is Result => !!r);
 
-export const libResults = (s: State) => s.results.filter((r) => r.home === 'library');
+export function libResults(s: State) {
+  const library = s.results.filter((r) => r.home === 'library');
+  if (!s.libraryOrder.length) return library;
+  const rank = new Map(s.libraryOrder.map((id, index) => [id, index]));
+  return library.sort((a, b) => (rank.get(a.id) ?? -1) - (rank.get(b.id) ?? -1));
+}
 export const draftResults = (s: State) => s.results.filter((r) => r.home === 'draft');
 export const inboxResults = (s: State) => s.results.filter((r) => r.home === 'inbox' && r.ws === s.ws);
 export const inScope = (s: State, r: { ws: string }) => s.libScope === 'all' || r.ws === s.ws;

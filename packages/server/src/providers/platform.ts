@@ -1,5 +1,5 @@
 import type { AudioUse, Channel, Job, ModelInfo } from '@aigc/shared';
-import { estSeconds, imageSizeOf, platformGenerationType, pickVideoResolution, VIDEO_DUR_DEF, videoResEdge, VOICES } from '@aigc/shared';
+import { estSeconds, imagePrompt, imageSizeOf, planVideoRefs, platformGenerationType, pickVideoResolution, SINGLE_IMAGE_DIRECTION, VIDEO_DUR_DEF, videoResEdge, VOICES } from '@aigc/shared';
 import Jimp from 'jimp';
 import type { AccountSession } from '../account/session';
 import type { PlatformModel } from '../account/platform';
@@ -304,10 +304,12 @@ export class PlatformMediaProvider implements Provider {
 
   private async runImage(job: Job, model: ModelInfo, ctx: RunContext): Promise<ProviderOutput[]> {
     const upstream = model.upstream || model.id.replace(/^cloud:/, '');
-    let prompt = job.prompt.trim();
+    const description = imagePrompt(job.prompt);
+    let prompt = description.prompt;
     /* 尺寸是真实接口字段（size），提示词里再写一遍画幅方便上游理解构图 */
     const size = imageSizeOf(job.ratio, job.res);
     if (job.ratio) prompt += `。画幅 ${job.ratio}`;
+    if (!description.collage) prompt += `。${SINGLE_IMAGE_DIRECTION}`;
     if (job.negative?.trim()) prompt += `。避免出现：${job.negative.trim()}`;
     const count = Math.max(1, job.count || 1);
     const refs = job.refs.slice(0, 4);
@@ -406,11 +408,23 @@ export class PlatformMediaProvider implements Provider {
   ): Promise<ProviderOutput[]> {
     const one = async (n: number): Promise<ProviderOutput[]> => {
       try {
-        return await this.saveImageReply(await send(n), ctx);
+        const images = await this.saveImageReply(await send(n), n, ctx);
+        if (images.length < n) ctx.note?.(`单次请求 ${n} 张，上游返回 ${images.length} 张可用图片`);
+        return images;
       } catch (e) {
         if (n > 1 && isUnsupportedParam(e, 'n')) {
           const outs: ProviderOutput[] = [];
-          for (let i = 0; i < n; i++) outs.push(...(await this.saveImageReply(await send(1), ctx)));
+          let firstFailure: unknown;
+          for (let i = 0; i < n; i++) {
+            try {
+              outs.push(...(await this.saveImageReply(await send(1), 1, ctx)));
+            } catch (error) {
+              if (ctx.signal.aborted) throw error;
+              firstFailure ??= error;
+              ctx.note?.(`逐张生成失败：${this.toProviderError(error).reason}`);
+            }
+          }
+          if (!outs.length) throw firstFailure ?? e;
           return outs;
         }
         throw e;
@@ -440,28 +454,28 @@ export class PlatformMediaProvider implements Provider {
     await Promise.all(Array.from({ length: Math.min(IMAGE_CONCURRENCY, sizes.length) }, worker));
     const outs = results.flat();
     if (!outs.length) throw errors[0] ?? new ProviderError('E-UPS-51', '平台没有返回图片', '换个描述或模型再试；如果已被计费请联系支持');
+    if (errors.length) ctx.note?.(`${errors.length} 批请求失败：${this.toProviderError(errors[0]).reason}`);
     return outs;
   }
 
   /** 生成 / 编辑接口的返回结构一致：b64_json 或 url，统一落盘 */
-  private async saveImageReply(reply: ImageReply, ctx: RunContext): Promise<ProviderOutput[]> {
+  private async saveImageReply(reply: ImageReply, requested: number, ctx: RunContext): Promise<ProviderOutput[]> {
     const data = reply.data || [];
     if (!data.length) throw new ProviderError('E-UPS-51', '平台没有返回图片', '换个描述或模型再试；如果已被计费请联系支持');
 
     const outs: ProviderOutput[] = [];
     for (const d of data) {
-      let buf: Buffer | null = null;
-      let mime = d.media_type;
-      if (d.b64_json) {
-        buf = Buffer.from(d.b64_json, 'base64');
-      } else if (d.url) {
-        const got = await download(d.url, ctx.signal);
-        buf = got.buf;
-        mime = mime || got.mime;
+      if (outs.length >= requested) break;
+      try {
+        const source = d.b64_json ? { buf: Buffer.from(d.b64_json, 'base64'), mime: d.media_type } : d.url ? await download(d.url, ctx.signal) : null;
+        if (!source?.buf.length) continue;
+        const mime = d.media_type || source.mime;
+        const saved = await ctx.save(source.buf, mime?.startsWith('image/') ? mime : sniffImageMime(source.buf));
+        outs.push({ src: saved.src, thumb: saved.src, mime: saved.mime });
+      } catch (error) {
+        if (ctx.signal.aborted) throw error;
+        ctx.note?.(`有图片未能下载或保存：${(error as Error).message}`);
       }
-      if (!buf?.length) continue;
-      const saved = await ctx.save(buf, mime && mime.startsWith('image/') ? mime : sniffImageMime(buf));
-      outs.push({ src: saved.src, thumb: saved.src, mime: saved.mime });
     }
     if (!outs.length) throw new ProviderError('E-UPS-51', '平台返回的图片无法读取', '重跑一次；持续失败请联系支持');
     return outs;
@@ -497,8 +511,8 @@ export class PlatformMediaProvider implements Provider {
   private async runVideo(job: Job, model: ModelInfo, ctx: RunContext): Promise<ProviderOutput[]> {
     const upstream = model.upstream || model.id.replace(/^cloud:/, '');
     let prompt = job.prompt.trim();
-    if (job.cam && job.cam !== '固定') prompt += `，运镜：${job.cam}`;
-    else if (job.cam === '固定') prompt += '，固定机位';
+    const camera = job.cam?.trim();
+    if (camera) prompt += camera === '固定' ? '，固定机位' : `，运镜：${camera}`;
     if (job.loop) prompt += '，首尾可无缝循环';
     if (job.negative?.trim()) prompt += `。避免：${job.negative.trim()}`;
     /* 时长是用户自定义的整秒；上游会自行取整或截到自己的档位，这里不做本地猜测 */
@@ -511,13 +525,12 @@ export class PlatformMediaProvider implements Provider {
        - 实测画幅丢失时还会随机落到 768x768 / 2560x1440，说明 size 与 resolution 在互相打架。
        按文档 §6.2 的写法只给 `resolution` + `ratio`，两者互补、互不覆盖。 */
     const resolution = tier ? videoResolutionParam(tier) : undefined;
-    /* 首帧参考图按平台约定用 multipart 的 input_reference 上传；
-       不支持首帧的模型会在创建阶段返回 400（此时还没有计费）。 */
-    const first = job.firstFrame !== false ? job.refs[0] : undefined;
-    const ref = first ? await ctx.resolveRef(first.src) : null;
-    const image = ref ? await imageBytes(ref) : null;
-    /* 选了首帧却读不出来时不要悄悄退回纯文生视频，否则成片和用户预期完全无关 */
-    if (first && !image) throw new ProviderError('E-PRM-04', '首帧参考图读取失败，未提交生成', '重新拖入图片后再试；本次没有提交，不会扣点');
+    const plan = planVideoRefs(job.refs, job, model);
+    if (plan.error) throw new ProviderError('E-PRM-04', plan.error, '调整模型或参考素材后再试');
+    // LiteLLM 的 Seedance / Wan 视频入口在创建时按输出时长计费，当前拒绝 reference_video。
+    if (plan.items.some(({ role }) => role === 'reference_video')) {
+      throw new ProviderError('E-CAP-01', '平台网关尚未开放参考视频提交', '可以保留已上传的视频；这次请改用参考图片，待平台开通视频参考计费后可直接使用');
+    }
     ctx.progress(3, '提交到平台…');
     const base: Record<string, string> = {
       model: upstream,
@@ -527,7 +540,10 @@ export class PlatformMediaProvider implements Provider {
       ...(resolution ? { resolution } : {}),
     };
     let created: VideoReply;
-    if (image) {
+    if (plan.items.length === 1 && plan.mode === 'frames') {
+      const ref = await ctx.resolveRef(plan.items[0].ref.src);
+      const image = ref?.mime.startsWith('image/') ? await imageBytes(ref) : null;
+      if (!image) throw new ProviderError('E-PRM-04', '首帧图片读取失败，未提交生成', '重新添加图片后再试');
       /* 首帧模式下上游会跟随参考图比例，所以先按所选画幅裁好再上传，双重保证画幅 */
       const framed = await fitFirstFrame(image, ratio, tier);
       const form = new FormData();
@@ -540,11 +556,29 @@ export class PlatformMediaProvider implements Provider {
         timeoutMs: 130_000,
       });
     } else {
-      /* 纯文生视频走 JSON：multipart 会丢掉 ratio / resolution，只有 JSON 才能按画幅出片。
-         不能在这里带 data URL 参考图：该网关只接受 multipart 文件或公网 URL。 */
+      const json: Record<string, unknown> = { ...base };
+      if (plan.items.length) {
+        const images = await Promise.all(plan.items.map(async ({ ref, role }, index) => {
+          const source = await ctx.resolveRef(ref.src);
+          if (!source?.mime.startsWith('image/')) {
+            throw new ProviderError('E-PRM-04', `第 ${index + 1} 张参考图片无法读取`, '重新添加图片后再试');
+          }
+          const bytes = await imageBytes(source);
+          if (!bytes) throw new ProviderError('E-PRM-04', `第 ${index + 1} 张参考图片无法读取`, '重新添加图片后再试');
+          const prepared = plan.mode === 'frames' ? await fitFirstFrame(bytes, ratio, tier) : await shrinkReference(bytes);
+          return { role, url: `data:${prepared.mime};base64,${prepared.buf.toString('base64')}` };
+        }));
+        if (plan.profile.family === 'seedance') {
+          json.content = images.map(({ role, url }) => ({ type: 'image_url', image_url: { url }, role }));
+        } else if (/wan[-_.]?2[-_.]6/i.test(upstream)) {
+          throw new ProviderError('E-CAP-01', '当前平台接口未开放 Wan 2.6 的多素材参数', '改用 Wan 2.7 参考生视频或 Seedance 2 系列');
+        } else if (plan.profile.family === 'wan') {
+          json.media = images.map(({ role, url }) => ({ type: role, url }));
+        }
+      }
       created = await this.deps.accounts().gatewayJson<VideoReply>('/v1/videos', {
         method: 'POST',
-        json: base,
+        json,
         signal: ctx.signal,
         timeoutMs: 130_000,
       });

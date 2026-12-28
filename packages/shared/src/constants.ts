@@ -9,8 +9,8 @@ export const TYPE_KEYS: MediaType[] = ['image', 'video', 'audio'];
 
 export const PROJECT_DOTS = ['#F97316', '#4F46E5', '#7C5CFC', '#059669', '#E11D48', '#0EA5E9', '#D97706'];
 
-export const RATIOS = ['1:1', '4:5', '3:4', '16:9', '9:16'];
-export const VIDEO_RATIOS: [string, string][] = [['9:16', '竖版 9:16'], ['16:9', '横版 16:9'], ['1:1', '方形 1:1']];
+export const RATIOS = ['1:1', '4:5', '3:4', '4:3', '16:9', '9:16'];
+export const VIDEO_RATIOS: [string, string][] = [['9:16', '竖版 9:16'], ['16:9', '横版 16:9'], ['3:4', '竖版 3:4'], ['4:3', '横版 4:3'], ['1:1', '方形 1:1']];
 
 /** 分辨率档位：只是输出尺寸，不再有价格倍率——单价一律按张 / 按秒算 */
 export const RESOS: { k: ResKey; n: string; px: string; edge: number }[] = [
@@ -71,6 +71,7 @@ export const DIVERGE_AXES = [
   { k: 'format', n: '换画幅', d: '同一画面换一种构图', add: '改为竖版构图，主体偏上，下方留出大片文字安全区' },
 ];
 export const DIVERGE_DEFAULT = ['style', 'light', 'scene'];
+export const MAX_JOB_BATCH = 60;
 
 /** 社媒平台：运营最核心的参考物 */
 export const POST_PLATFORMS = [

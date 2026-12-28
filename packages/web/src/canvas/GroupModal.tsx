@@ -18,7 +18,12 @@ export function GroupModal() {
   const model = modelOf(s, p.model);
   const unit = singleUnitCost('image', { ...p, count: 1 }, model);
   const n = d.axes.length;
-  const toggle = (k: string) => setState((st) => void (st.group && (st.group.axes = st.group.axes.includes(k) ? st.group.axes.filter((x) => x !== k) : [...st.group.axes, k])));
+  const toggle = (k: string) => setState((st) => {
+    if (!st.group) return;
+    const next = st.group.axes.includes(k) ? st.group.axes.filter((x) => x !== k) : [...st.group.axes, k];
+    st.group.axes = next;
+    st.groupAxes = next;
+  });
   return (
     <div className="modal-mask" onMouseDown={(e) => e.target === e.currentTarget && !busy && close()}>
       <div className="modal-card group-modal">
@@ -41,7 +46,7 @@ export function GroupModal() {
               const on = d.axes.includes(a.k);
               return (
                 <div key={a.k} className={`group-axis ${on ? 'on' : ''}`}>
-                  <button className="ga-head" onClick={() => toggle(a.k)}>
+                  <button className="ga-head" aria-pressed={on} onClick={() => toggle(a.k)}>
                     <span className="da-check">{on && <Icon name="check" />}</span>
                     <b>{a.n}</b>
                     <span className="tiny dim">{a.d}</span>
@@ -59,7 +64,7 @@ export function GroupModal() {
           </div>
         </div>
         <div className="modal-foot">
-          <span className="tiny dim">{n ? `${n} 张 · 约 ${round1(unit * n)} 点（${model.name}；平台渠道以实际用量为准）` : '先选变化轴'}</span>
+          <span className="tiny dim">{n ? `${n} 张 · ${unit > 0 ? `约 ${round1(unit * n)} 点` : '按实际用量'} · ${model.name}` : '先选变化轴'}</span>
           <span className="grow" />
           <button className="btn sm ghost" onClick={close} disabled={busy}>
             取消

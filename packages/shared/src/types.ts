@@ -92,6 +92,7 @@ export interface JobParams {
   loop?: boolean;
   volume?: number;
   firstFrame?: boolean;
+  videoRefMode?: 'frames' | 'reference';
   refWeight?: number;
 }
 
@@ -100,7 +101,8 @@ export interface RefInput {
   src: string;
   /** 参考强度 */
   w: number;
-  from?: 'canvas' | 'library' | 'anchor';
+  from?: 'canvas' | 'library' | 'anchor' | 'local';
+  kind?: 'image' | 'video';
   rid?: string;
   t?: string;
 }
@@ -143,6 +145,7 @@ export interface Job extends JobParams {
   progress?: number;
   eta?: string;
   queueNote?: string;
+  outputNote?: string;
   createdAt: number;
   startedAt?: number;
   finishedAt?: number;
@@ -208,6 +211,7 @@ export interface CanvasItem {
   y: number;
   w?: number;
   h?: number;
+  memberIds?: string[];
   /** 高宽比 */
   ar?: number;
   z?: number;
@@ -271,6 +275,7 @@ export interface StyleAnchor {
 }
 
 export interface Board {
+  revision?: number;
   items: CanvasItem[];
   links: CanvasLink[];
   view: CanvasView;
@@ -430,6 +435,7 @@ export type ServerEvent =
   | { type: 'order'; order: OrderDto }
   | { type: 'project'; project: Project }
   | { type: 'project.deleted'; id: string }
+  | { type: 'board'; ws: string; board: Board }
   | { type: 'models'; models: ModelInfo[]; channels: Channel[] }
   | { type: 'settings'; settings: Settings }
   | { type: 'api'; apiKeys: ApiKey[] }

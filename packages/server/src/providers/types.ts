@@ -14,6 +14,8 @@ export interface RunContext {
   signal: AbortSignal;
   /** 更新进度（0–100）与提示文案 */
   progress(p: number, eta?: string): void;
+  /** 保留部分失败的原因，供任务记录展示。 */
+  note?(message: string): void;
   /** 把生成结果落盘到 media 目录，返回可访问地址 */
   save(buf: Buffer, mime: string): Promise<{ src: string; mime: string }>;
   /** 参考素材 → data URL（上游接受 data URL 或公网 HTTPS） */

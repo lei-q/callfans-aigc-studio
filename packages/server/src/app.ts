@@ -600,12 +600,16 @@ export async function buildApp(core: Core, opts: AppOptions = {}): Promise<Fasti
 
   /* ---------------- 画板 ---------------- */
 
-  app.put('/api/boards/:ws', async (req) => {
+  app.put('/api/boards/:ws', async (req, reply) => {
     const ws = (req.params as { ws: string }).ws;
     if (!core.store.projects.get(ws)) throw new HttpError(404, '项目不存在');
     const board = S.boardSchema.parse(req.body) as unknown as Board;
-    core.store.saveBoard(ws, board);
-    return { ok: true };
+    const current = core.store.board(ws);
+    if (board.revision != null && board.revision !== (current.revision ?? 0)) {
+      return reply.code(409).send({ error: '画板有更新', board: current });
+    }
+    const saved = core.store.saveBoard(ws, board);
+    return { ok: true, board: saved };
   });
 
   /* ---------------- 项目 ---------------- */

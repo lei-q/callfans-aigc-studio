@@ -1,7 +1,8 @@
-import { useEffect } from 'react';
+import { useEffect, useState } from 'react';
 import type { Job, Result } from '@aigc/shared';
 import { TYPES, mmss, paramsBrief, pointsOf, pointsText, promptBrief, round2, timeLabel } from '@aigc/shared';
 import { DangerButton, Empty, Icon, MediaThumb, ProjectMini, StatusChip, TaskIc, Wave, useMediaAr } from '../components/common';
+import { JobImagePreview } from '../components/JobImagePreview';
 import { setState, useStore } from '../store';
 import {
   adoptAll,
@@ -16,6 +17,7 @@ import {
   libPack,
   libSel,
   makeVariant,
+  moveLibraryItem,
   openDrawer,
   openInEditor,
   openJob,
@@ -49,12 +51,18 @@ function pointsCell(j: Job) {
 
 export function JobsPage() {
   const s = useStore();
+  const [checked, setChecked] = useState<string[]>([]);
+  const [preview, setPreview] = useState<Result | null>(null);
   /* 每次打开任务记录对一次账：流水到账晚，这样不用等后台轮询 */
   useEffect(() => {
     void settleJobs();
   }, []);
   const all = s.jobs.filter((j) => j.ws === s.ws).sort((a, b) => jobAt(b) - jobAt(a));
   const jobs = all.filter((j) => (s.jobFilter === 'failed' ? j.status === 'failed' : s.jobFilter === 'running' ? j.status === 'running' || j.status === 'queued' : true));
+  const local = new Set(s.results.filter((result) => result.src.startsWith('/files/')).map((result) => result.id));
+  const exportable = jobs.filter((job) => job.results.some((id) => local.has(id)));
+  const selectedJobs = exportable.filter((job) => checked.includes(job.id));
+  const fullyChecked = !!exportable.length && selectedJobs.length === exportable.length;
   /* 合计只算已经跑完的任务：实际值优先，还没对上流水的按预估计入 */
   const done = jobs.filter((j) => j.status === 'succeeded' || j.status === 'failed');
   const totalCost = pointsText(round2(done.reduce((n, j) => n + (pointsOf(j).value ?? 0), 0)));
@@ -72,6 +80,9 @@ export function JobsPage() {
           </span>
         </div>
         <span className="grow" />
+        {!!selectedJobs.length && <button className="btn primary" onClick={() => batchDownload(selectedJobs.flatMap((job) => job.results), `${project?.name || '项目'}-任务产出`)}>
+          <Icon name="download" />导出 {selectedJobs.length} 个任务
+        </button>}
         <div className="mini-tabs">
           {(
             [
@@ -106,7 +117,9 @@ export function JobsPage() {
       )}
       <div className="card table-card jobs-table">
         <div className="t-head">
-          <span />
+          <span className="job-check-cell">
+            <input type="checkbox" aria-label="全选可导出的任务" disabled={!exportable.length} checked={fullyChecked} onChange={() => setChecked(fullyChecked ? [] : exportable.map(({ id }) => id))} />
+          </span>
           <span>任务</span>
           <span>提示词 / 参数</span>
           <span>状态</span>
@@ -115,7 +128,9 @@ export function JobsPage() {
           <span className="th-right">操作</span>
         </div>
         {jobs.length ? (
-          jobs.map((j) => <JobRow key={j.id} j={j} open={!!s.expanded[j.id]} />)
+          jobs.map((j) => <JobRow key={j.id} j={j} open={!!s.expanded[j.id]} preview={setPreview}
+            selectable={j.results.some((id) => local.has(id))} checked={checked.includes(j.id)}
+            toggleCheck={() => setChecked((current) => current.includes(j.id) ? current.filter((id) => id !== j.id) : [...current, j.id])} />)
         ) : (
           <Empty icon="list" title="这个范围内没有任务" desc="换一个项目或筛选条件，或回创作台发起一次生成。" />
         )}
@@ -133,18 +148,21 @@ export function JobsPage() {
         <Icon name="alert" />
         <span>点任意一行可展开，查看失败原因、修复建议与该任务的产出。</span>
       </div>
+      {preview && <JobImagePreview image={preview} close={() => setPreview(null)} />}
     </div>
   );
 }
 
-function JobRow({ j, open }: { j: Job; open: boolean }) {
+function JobRow({ j, open, selectable, checked, toggleCheck, preview }: {
+  j: Job; open: boolean; selectable: boolean; checked: boolean; toggleCheck: () => void; preview: (result: Result) => void;
+}) {
   const m = useStore((s) => modelOf(s, j.model));
   const project = useStore((s) => s.projects.find((p) => p.id === j.ws));
   return (
     <>
       <div className={`t-row ${open ? 'open' : ''} ${j.status === 'failed' ? 'row-fail' : ''}`} onClick={() => toggleJob(j.id)}>
-        <span className="caret">
-          <Icon name="chev-right" />
+        <span className="job-check-cell" onClick={(event) => event.stopPropagation()}>
+          <input type="checkbox" aria-label={`选择任务 ${j.name}`} disabled={!selectable} checked={selectable && checked} onChange={toggleCheck} />
         </span>
         <div className="cell-task">
           <TaskIc type={j.type} />
@@ -245,12 +263,12 @@ function JobRow({ j, open }: { j: Job; open: boolean }) {
           )}
         </div>
       </div>
-      {open && <JobSub j={j} />}
+      {open && <JobSub j={j} preview={preview} />}
     </>
   );
 }
 
-function JobSub({ j }: { j: Job }) {
+function JobSub({ j, preview }: { j: Job; preview: (result: Result) => void }) {
   const s = useStore();
   const items = resultsOfJob(s, j);
   const m = modelOf(s, j.model);
@@ -299,7 +317,7 @@ function JobSub({ j }: { j: Job }) {
             {items.length
               ? `产出 ${items.length} 项 · 采用 ${items.filter((r) => r.status === 'adopted').length} 项`
               : j.status === 'running'
-                ? '生成中，产出会在完成后自动出现在画布顶部。'
+                ? '生成结束后，产出会自动排入画布。'
                 : j.status === 'queued'
                   ? '排队中，尚未开始生成。'
                   : j.status === 'canceled'
@@ -328,13 +346,14 @@ function JobSub({ j }: { j: Job }) {
             </>
           )}
         </div>
+        {j.type === 'image' && j.status === 'succeeded' && j.results.length < (j.count || 1) && <div className="ref-note" role="status">
+          请求 {j.count || 1} 张，实际生成 {j.results.length} 张。{j.outputNote || '上游返回的图片数量不足。'}
+        </div>}
         {items.length > 0 && (
           <div className="sub-table">
             {items.map((r, i) => (
               <div key={r.id} className="sub-row">
-                <span className="sub-thumb">
-                  <MediaThumb r={r} />
-                </span>
+                {r.type === 'image' ? <button className="sub-thumb sub-preview-button" aria-label={`查看原图 ${r.title}`} onClick={() => preview(r)}><MediaThumb r={r} /></button> : <span className="sub-thumb"><MediaThumb r={r} /></span>}
                 <div>
                   <div className="strong">
                     #{i + 1} {r.title}
@@ -506,7 +525,7 @@ export function LibraryPage() {
           <span className="lpb-n">
             已选 <b className="num">{s.libSelect.length}</b> 项
           </span>
-          <span className="tiny dim">选 ≥2 项可以打包成一条帖子；下载会打成一个 zip</span>
+          <span className="tiny dim">单个素材下载原文件，多选下载 ZIP</span>
           <span className="grow" />
           <button className="btn sm ghost" onClick={() => batchDownload(s.libSelect, '素材库')}>
             <Icon name="download" />
@@ -532,7 +551,7 @@ export function LibraryPage() {
       )}
       <div className="table-note">
         <Icon name="link" />
-        <span>卡片可以直接拖进画布当参考；「变体」会把该结果设为参考素材并回填提示词。</span>
+        <span>拖动卡片可排序，也可拖进画布或参考素材区。</span>
       </div>
     </div>
   );
@@ -543,7 +562,7 @@ const dragProps = (rid: string) => ({
   onDragStart: (e: React.DragEvent) => {
     setState((s) => void (s.dragRid = rid));
     document.body.classList.add('cvs-dragging');
-    e.dataTransfer.effectAllowed = 'copy';
+    e.dataTransfer.effectAllowed = 'copyMove';
     e.dataTransfer.setData('text/x-aigc-rid', rid);
   },
   onDragEnd: () => {
@@ -567,7 +586,23 @@ function ResultCard({ r, idx, picked }: { r: Result; idx: number; picked: boolea
     fn();
   };
   return (
-    <article className={`result-card ${adopted ? 'adopted' : ''}`} onClick={() => openResult(r.id)} title="拖进画板当参考" {...dragProps(r.id)}>
+    <article
+      className={`result-card ${adopted ? 'adopted' : ''}`}
+      onClick={() => openResult(r.id)}
+      title="拖动调整素材顺序"
+      {...dragProps(r.id)}
+      onDragOver={(event) => {
+        if (!s.dragRid || s.dragRid === r.id) return;
+        event.preventDefault();
+        event.dataTransfer.dropEffect = 'move';
+      }}
+      onDrop={(event) => {
+        const from = event.dataTransfer.getData('text/x-aigc-rid');
+        if (!from || from === r.id) return;
+        event.preventDefault();
+        moveLibraryItem(from, r.id);
+      }}
+    >
       <div className={`rc-media ${playing ? 'playing' : ''}`} style={{ aspectRatio: String(ar) }}>
         <MediaThumb r={r} playable onAr={setAr} />
         <div className="rc-shade" />

@@ -9,3 +9,5 @@ export * from './agent';
 export * from './api';
 export * from './update';
 export * from './canvasSize';
+export * from './imagePrompt';
+export * from './videoRefs';

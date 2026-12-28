@@ -75,6 +75,26 @@ describe('首启干净', () => {
     const core = await makeCore();
     expect(() => core.runner.create({ type: 'image', ws: 'w1', model: 'cloud:g-img-1', prompt: '一杯咖啡', refs: [], ratio: '1:1', count: 1, res: '2k' })).toThrow(/登录/);
   });
+
+  it('保存的生成参数和选择项随本地数据保留，服务切换版本后仍然可读', async () => {
+    const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'aigc-preferences-'));
+    const settings = { params: { image: { ratio: '4:3', count: 2 }, video: { ratio: '3:4', cam: '缓慢推进' } }, groupAxes: ['angle'] };
+    const core = await Core.create({ dataDir, mode: 'web', desktop: false, version: '0.4.43', account: { provider: 'mock' } });
+    const app = await buildApp(core);
+    try {
+      const saved = await app.inject({ method: 'PUT', url: '/api/ui', headers: { host: 'localhost', 'x-aigc-client': '1' }, payload: settings });
+      expect(saved.statusCode).toBe(200);
+    } finally {
+      await app.close();
+      core.close();
+    }
+    const restarted = await Core.create({ dataDir, mode: 'web', desktop: false, version: '0.4.44', account: { provider: 'mock' } });
+    try {
+      expect(restarted.bootstrap().ui).toMatchObject(settings);
+    } finally {
+      restarted.close();
+    }
+  });
 });
 
 describe('登录与充值', () => {
@@ -130,12 +150,14 @@ describe('云端网关生成', () => {
     expect(core.session.wallet!.balance).toBeLessThan(before);
   });
 
-  it('发散一次提交多个方向：同批产出都留在收件箱，下一批来了才沉入草稿箱', async () => {
+  it('同一锚点的多个任务排在右侧，后续任务保留已有产出，旧画板写入会被拒绝', async () => {
     const core = await makeCore();
     await login(core);
     cloud.payOrder((await core.session.client.request<any>('/billing/orders', { json: { packId: 'p10', channel: 'alipay' } })).id);
     await core.session.refreshWallet();
-    const body = { type: 'image' as const, ws: 'w1', model: 'cloud:g-img-1', refs: [], ratio: '1:1', count: 1, res: '2k' as const };
+    const anchor = { id: 'anchor', kind: 'media' as const, type: 'image' as const, x: 100, y: 100, w: 220 };
+    const oldBoard = core.store.saveBoard('w1', { ...core.store.board('w1'), items: [anchor] });
+    const body = { type: 'image' as const, ws: 'w1', model: 'cloud:g-img-1', refs: [], ratio: '1:1', count: 1, res: '2k' as const, fromCvsId: anchor.id };
     const batch = core.runner.createMany([
       { ...body, prompt: '一杯咖啡。更暖', divergeAxis: '更暖' },
       { ...body, prompt: '一杯咖啡。更冷', divergeAxis: '更冷' },
@@ -145,11 +167,26 @@ describe('云端网关生成', () => {
     expect(batch[0].batch).toBeTruthy();
     for (const j of batch) await waitJob(core, j.id);
     const homes = () => core.store.results.all().filter((r) => batch.some((j) => j.id === r.job)).map((r) => r.home);
-    expect(homes()).toEqual(['inbox', 'inbox', 'inbox']);
+    expect(homes()).toEqual(['canvas', 'canvas', 'canvas']);
 
     const next = core.runner.create({ ...body, prompt: '另一杯拿铁' });
     await waitJob(core, next.id);
-    expect(homes()).toEqual(['draft', 'draft', 'draft']);
+    expect(homes()).toEqual(['canvas', 'canvas', 'canvas']);
+    const board = core.store.board('w1');
+    const outputs = board.items.slice(1);
+    expect(outputs).toHaveLength(4);
+    expect(outputs.every((item) => item.x >= anchor.x + anchor.w && item.y === anchor.y)).toBe(true);
+    expect(outputs.slice(1).every((item, index) => item.x >= outputs[index].x + outputs[index].w!)).toBe(true);
+    expect(board.links.every((link) => link.from === anchor.id)).toBe(true);
+    const app = await buildApp(core);
+    try {
+      const stale = await app.inject({ method: 'PUT', url: '/api/boards/w1', headers: { host: 'localhost', 'x-aigc-client': '1' }, payload: { ...oldBoard, items: [] } });
+      expect(stale.statusCode).toBe(409);
+      expect(stale.json().board.items).toHaveLength(5);
+      expect(core.store.board('w1').revision).toBe(board.revision);
+    } finally {
+      await app.close();
+    }
   });
 
   it('取消排队中的任务退回点数', async () => {

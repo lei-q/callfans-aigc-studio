@@ -23,8 +23,8 @@ export function CropModal() {
   const it = d ? canvasItems(s).find((i) => i.id === d.srcId) : undefined;
   const [img, setImg] = useState<HTMLImageElement | null>(null);
   const [loadErr, setLoadErr] = useState('');
-  const [picks, setPicks] = useState<string[]>(['1:1', '4:5', '16:9']);
-  const [active, setActive] = useState('1:1');
+  const picks = s.cropRatios;
+  const [active, setActive] = useState(picks[0] ?? '1:1');
   const [rects, setRects] = useState<Record<string, CropRect>>({});
   const [busy, setBusy] = useState('');
   const drag = useRef<{ mode: 'move' | 'size'; sx: number; sy: number; rc: CropRect } | null>(null);
@@ -68,7 +68,11 @@ export function CropModal() {
 
   const toggle = (ratio: string) => {
     setActive(ratio);
-    setPicks((p) => (p.includes(ratio) ? (p.length > 1 && ratio === active ? p.filter((x) => x !== ratio) : p) : [...p, ratio]));
+    setState((st) => {
+      const at = st.cropRatios.indexOf(ratio);
+      if (at < 0) st.cropRatios.push(ratio);
+      else if (ratio === active) st.cropRatios.splice(at, 1);
+    });
   };
 
   const run = async () => {

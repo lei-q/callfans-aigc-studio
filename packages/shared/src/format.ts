@@ -60,14 +60,14 @@ export const useName = (u?: string) => (u === 'music' ? '音乐' : u === 'sfx' ?
 /** 参数一句话摘要：任务行、参数浮层共用 */
 export function paramsBrief(j: Pick<Job, 'type'> & JobParams) {
   if (j.type === 'image') return `${j.ratio} · ${j.count} 张 · ${resoOf(j.res).n}`;
-  if (j.type === 'video') return `${j.ratio} · ${j.dur}s · ${j.cam || '固定'}`;
+  if (j.type === 'video') return `${j.ratio} · ${j.dur}s${j.cam ? ` · ${j.cam}` : ''}`;
   const v = j.use === 'tts' ? voiceName(j.voice) : j.use === 'music' ? moodName(j.mood) : '短音效';
   return `${useName(j.use)} · ${j.dur}s · ${v}`;
 }
 
 export function agentParamText(type: MediaType, p: JobParams) {
   if (type === 'image') return `${p.ratio} · ${p.count} 张 · ${resoOf(p.res).n}`;
-  if (type === 'video') return `${p.ratio} · ${p.dur} 秒 · ${p.cam}`;
+  if (type === 'video') return `${p.ratio} · ${p.dur} 秒${p.cam ? ` · ${p.cam}` : ''}`;
   return `${p.dur} 秒 · ${useName(p.use)}`;
 }
 
@@ -75,7 +75,11 @@ export function agentParamText(type: MediaType, p: JobParams) {
 export function resultTags(job: Job) {
   const hasRefs = job.refs && job.refs.length > 0;
   if (job.type === 'image') return [resoOf(job.res).n, hasRefs ? '参考图生成' : '纯文生'];
-  if (job.type === 'video') return [job.cam || '固定', hasRefs && job.firstFrame !== false ? '首帧参考' : '纯文生'];
+  if (job.type === 'video') {
+    const refs = hasRefs && (job.videoRefMode || job.firstFrame !== false);
+    const input = job.refs.some((ref) => ref.kind === 'video') ? '视频参考' : job.videoRefMode === 'reference' ? '多图参考' : job.refs.length > 1 ? '首尾帧参考' : '首帧参考';
+    return [job.cam || '默认运镜', refs ? input : '纯文生'];
+  }
   if (job.use === 'tts') {
     const v = voiceName(job.voice);
     return ['配音', v.split(' · ')[1] || v];

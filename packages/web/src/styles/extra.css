@@ -276,6 +276,21 @@ button.avatar.sm { width: 28px; height: 28px; font-size: 12px; }
 .group-axes { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
 .group-axis { border: 1px solid var(--border); border-radius: 10px; padding: 8px 10px; display: flex; flex-direction: column; gap: 6px; }
 .group-axis.on { border-color: var(--primary); background: var(--primary-soft); }
+.group-axis.on .da-check { background: var(--primary); border-color: var(--primary); color: white; }
+.job-check-cell { display: grid; place-items: center; }
+.job-check-cell input { width: 16px; height: 16px; accent-color: var(--primary); }
+.sub-preview-button { cursor: zoom-in; padding: 0; overflow: hidden; }
+.job-image-preview {
+  width: min(94vw, 1500px); max-width: none; height: 90vh; max-height: none;
+  padding: 0; border: 1px solid var(--border); border-radius: 14px;
+  background: var(--surface); color: var(--text); overflow: hidden;
+}
+.job-image-preview::backdrop { background: rgba(19, 22, 32, .76); }
+.job-preview-toolbar { display: flex; gap: 8px; align-items: center; height: 52px; padding: 0 12px; border-bottom: 1px solid var(--border); }
+.job-preview-image { height: calc(100% - 52px); display: grid; place-items: center; overflow: hidden; background: var(--surface-2); touch-action: none; }
+.job-preview-image.zoomed { cursor: grab; }
+.job-preview-image.zoomed:active { cursor: grabbing; }
+.job-preview-image img { max-width: 100%; max-height: calc(90vh - 54px); object-fit: contain; user-select: none; }
 .ga-head { display: flex; align-items: center; gap: 8px; text-align: left; background: none; border: 0; cursor: pointer; padding: 0; }
 .check-modal { width: 600px; }
 .check-body { padding: 12px 16px 16px; display: flex; flex-direction: column; gap: 8px; overflow: auto; }

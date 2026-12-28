@@ -1,5 +1,6 @@
 import type { CreateJobBody, Job, ModelInfo, Result } from '@aigc/shared';
-import { applyFix, durationText, estPoints, resultTags, TYPES, uid, unitPrice, validateJob } from '@aigc/shared';
+import { applyFix, durationText, estPoints, MAX_REFS, planVideoRefs, resultTags, TYPES, uid, unitPrice, validateJob } from '@aigc/shared';
+import { placeResults } from './boardPlacement';
 import type { Core } from './core';
 import { scheduleSettle, settlePoints } from './points';
 import type { ProviderOutput, RunContext } from './providers/types';
@@ -95,6 +96,13 @@ export class JobRunner {
     const prompt = (body.prompt || '').trim();
     if (!prompt) throw new HttpError(400, '提示词为空', '至少描述主体与用途');
     const { type, ws, negative, refs, name, divergeAxis, platform, fromCvsId, model: _m, prompt: _p, ...params } = body;
+    const inputs = refs || [];
+    if (type === 'video') {
+      const plan = planVideoRefs(inputs, params, model);
+      if (plan.error) throw new HttpError(400, plan.error);
+    } else if (type === 'image' && (inputs.length > MAX_REFS || inputs.some((ref) => ref.kind === 'video'))) {
+      throw new HttpError(400, `图像任务最多接收 ${MAX_REFS} 张参考图片`);
+    }
     const job: Job = {
       ...params,
       id: uid('j'),
@@ -104,7 +112,7 @@ export class JobRunner {
       model: model.id,
       prompt,
       negative: negative || undefined,
-      refs: (refs || []).slice(0, 4),
+      refs: inputs,
       cost: unitPrice(type, params, model),
       /* 平台渠道不按本地价扣点：记下计费方式与预估，实际消耗在完成后从账号流水对上 */
       ...(model.usageBilling
@@ -127,14 +135,16 @@ export class JobRunner {
   createMany(bodies: CreateJobBody[], source: Job['source'] = 'web', keyId?: string): Job[] {
     if (!bodies.length) throw new HttpError(400, '没有要创建的任务');
     const built = bodies.map((b) => this.buildJob(b, source, keyId));
+    for (const { model } of built) {
+      const routeErr = this.core.routeError(model);
+      if (routeErr) throw new HttpError(403, routeErr);
+    }
     if (built.length > 1) {
       const batch = uid('b');
       for (const { job } of built) job.batch = batch;
     }
     const out: Job[] = [];
     for (const { job, model } of built) {
-      const routeErr = this.core.routeError(model);
-      if (routeErr) throw new HttpError(403, routeErr);
       job.fail = validateJob(job.type, job, model, this.siblings(model)) || undefined;
       if (job.fail) {
         /* 参数校验不通过：直接记一条失败任务，不提交云端，方便「修复 → 重试」 */
@@ -314,6 +324,9 @@ export class JobRunner {
       },
       save: (buf, mime) => this.core.saveMedia(buf, mime),
       resolveRef: (src) => this.core.resolveRef(src),
+      note: (message) => {
+        job.outputNote = [job.outputNote, message].filter(Boolean).join('。').slice(0, 600);
+      },
       setUpstream: (taskId, requestId) => {
         if (taskId) job.upstreamTaskId = taskId;
         if (requestId) job.requestId = requestId;
@@ -328,6 +341,7 @@ export class JobRunner {
     job.status = 'running';
     job.progress = resume ? job.progress || 4 : 4;
     job.startedAt = resume ? job.startedAt || Date.now() : Date.now();
+    if (!resume) delete job.outputNote;
     /* 每次（重新）运行都有自己的对账窗口：重跑要能再算一笔 */
     if (!resume || !job.runStartedAt) job.runStartedAt = job.startedAt;
     job.eta = '生成中…';
@@ -394,7 +408,6 @@ export class JobRunner {
   }
 
   private finish(job: Job, outs: ProviderOutput[]) {
-    const settled = this.settleInbox(job.ws, job.batch);
     const now = Date.now();
     const titleBase = job.divergeAxis
       ? `发散 · ${job.divergeAxis}`
@@ -412,7 +425,7 @@ export class JobRunner {
       thumb: o.thumb,
       mime: o.mime,
       simulated: o.simulated,
-      ratio: job.ratio || '1:1',
+      ratio: job.ratio || (job.type === 'video' ? '16:9' : '1:1'),
       model: job.model,
       seed: o.seed ?? 40000 + Math.floor(Math.random() * 50000),
       createdAt: now + i,
@@ -420,28 +433,30 @@ export class JobRunner {
       tags: job.divergeAxis ? [job.divergeAxis, ...tags].slice(0, 3) : tags,
       dur: job.type === 'image' ? 0 : o.dur ?? job.dur ?? 5,
       cam: job.cam,
-      home: 'inbox',
+      home: 'canvas',
       isNew: true,
     }));
-    for (const r of results) {
-      this.store.results.put(r);
-      this.core.events.emit({ type: 'result', result: r });
-    }
+    for (const r of results) this.store.results.put(r);
+    const board = this.store.saveBoard(job.ws, placeResults(this.store.board(job.ws), job, results));
+    this.core.events.emit({ type: 'board', ws: job.ws, board });
+    for (const result of results) this.core.events.emit({ type: 'result', result });
     job.status = 'succeeded';
     job.progress = 100;
     delete job.eta;
     job.finishedAt = now;
     job.durText = durationText(now - (job.startedAt || now));
     job.results = results.map((r) => r.id);
+    const requested = job.type === 'image' ? job.count || 1 : 1;
+    const short = requested > results.length;
+    if (short && !job.outputNote) job.outputNote = '上游返回的可用图片少于请求数量';
     this.save(job);
     if (job.usageBilling) this.settleLater();
     const spent = job.pointsSpent != null ? ` · 消耗 ${job.pointsSpent} 点` : '';
     /* 要了 n 张只回来更少：不算失败（平台按实际用量计费），但说清楚少了几张，别让人以为是界面漏显示 */
-    const short = job.type === 'image' && (job.count || 1) > results.length ? `（请求 ${job.count} 张，平台只返回 ${results.length} 张）` : '';
     this.core.events.notice(
-      'success',
-      '生成完成',
-      `${job.name} · 产出 ${results.length} 项${short}${spent}，已送到画布顶部${settled ? `；上一批 ${settled} 项未取用，已进草稿箱` : ''}`,
+      short ? 'warn' : 'success',
+      short ? '生成完成，产出数量不足' : '生成完成',
+      `${job.name} · ${short ? `请求 ${requested} 张，实际 ${results.length} 张 · ${job.outputNote}` : `产出 ${results.length} 项，已排入画布`}${spent}`,
     );
   }
 

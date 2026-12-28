@@ -3,7 +3,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { expect, test, type Page } from '@playwright/test';
 
-/* 端到端：Web 模式 + Mock 云。覆盖 首启干净 → 登录 → 充值 → 生成 → 收件箱 → 画布 → 素材库 → 成帖
+/* 端到端：Web 模式 + Mock 云。覆盖 首启干净 → 登录 → 充值 → 生成 → 画布 → 素材库 → 成帖
  * 用例按顺序共享同一份服务端数据（登录态、余额、产出），所以前面的用例是后面用例的前置。 */
 
 const errors: string[] = [];
@@ -56,9 +56,15 @@ async function topup(page: Page, channel: '微信支付' | '支付宝' = '微信
 }
 
 async function generate(page: Page, count: '1 张' | '2 张' = '2 张') {
+  await page.locator('.side-item', { hasText: '图像创作' }).click();
+  const media = page.locator('#cvsWorld .cvs-media');
+  const before = await media.count();
   await page.locator('.opt-pill', { hasText: count }).click();
   await page.locator('.composer-card textarea').first().fill('一杯放在窗边的热咖啡，晨光');
+  await expect(page.locator('.gen-btn')).toContainText(`生成 ${count}`);
   await page.locator('.gen-btn').click();
+  await expect(media).toHaveCount(before + Number(count[0]), { timeout: 30_000 });
+  await page.keyboard.press('f');
 }
 
 test.afterEach(() => {
@@ -111,42 +117,55 @@ test('充值：自定义金额可以是任意正整数', async ({ page }) => {
   await closeDrawer(page);
 });
 
-test('生成 → 收件箱 → 放进画布 → 保存到素材库', async ({ page }) => {
+test('生成自动进画布，单图下载原文件，移除未保存的产出进草稿箱', async ({ page }) => {
   await open(page);
   await ensureLogin(page);
+  const media = page.locator('#cvsWorld .cvs-media');
   await generate(page, '2 张');
-  const cards = page.locator('.cvs-inbox-card');
-  await expect(cards).toHaveCount(2, { timeout: 30_000 });
-
-  const before = await page.locator('#cvsWorld .cvs-el').count();
-  await cards.first().locator('.cvs-inbox-add').click();
-  await expect(page.locator('#cvsWorld .cvs-el')).toHaveCount(before + 1);
-  await expect(cards).toHaveCount(1);
+  await expect(page.locator('.cvs-inbox-card')).toHaveCount(0);
 
   /* 新放进来的元素在最后：选中后保存到素材库 */
-  await page.locator('#cvsWorld .cvs-el.cvs-media').last().click();
+  const image = media.last();
+  await image.click({ button: 'right', position: { x: 8, y: 8 } });
+  const [download] = await Promise.all([page.waitForEvent('download'), page.locator('.cvs-menu-item', { hasText: '下载这个素材' }).click()]);
+  expect(download.suggestedFilename()).toMatch(/\.(png|jpe?g|webp)$/i);
+  await image.click();
   await page.locator('.cvs-foot .btn', { hasText: '保存到素材库' }).click();
   await expect(page.locator('#cvsWorld .cvs-el.cvs-media.saved')).not.toHaveCount(0);
 
-  /* 下一批生成时，上一批没取用的沉入草稿箱 */
-  await page.locator('.gen-btn').click();
-  await expect(page.locator('.toast', { hasText: '已进草稿箱' })).toBeVisible({ timeout: 30_000 });
+  await generate(page, '1 张');
+  await media.last().click();
+  await page.keyboard.press('Delete');
   await page.locator('.side-item', { hasText: '素材库' }).click();
   await page.locator('.lib-tabs button', { hasText: '草稿箱' }).click();
   await expect(page.locator('.result-card.draft')).not.toHaveCount(0);
 });
 
-test('任务记录：产出可以直接放回画布（未取用的 / 已沉入草稿箱的都行）', async ({ page }) => {
+test('任务记录：放大原图、批量导出，移除的产出也可以放回画布', async ({ page }) => {
   await open(page);
   await ensureLogin(page);
   await generate(page, '2 张');
-  await expect(page.locator('.cvs-inbox-card')).toHaveCount(2, { timeout: 30_000 });
+  const media = page.locator('#cvsWorld .cvs-media');
+  for (let index = 0; index < 2; index++) {
+    await media.last().click();
+    await page.keyboard.press('Delete');
+  }
   const before = await page.locator('#cvsWorld .cvs-el').count();
 
   await page.locator('.side-item', { hasText: '任务记录' }).click();
   const row = page.locator('.jobs-table .t-row').first();
   await row.click();
   await expect(row).toHaveClass(/open/);
+  await page.getByRole('button', { name: /查看原图/ }).first().click();
+  await page.getByRole('button', { name: '放大', exact: true }).click();
+  await expect(page.getByRole('button', { name: '适应窗口' })).toHaveText('125%');
+  await page.keyboard.press('Escape');
+  await expect(page.getByRole('dialog', { name: '图片预览' })).toHaveCount(0);
+  const picks = page.locator('.jobs-table .t-row input:enabled');
+  await picks.nth(0).check();
+  await picks.nth(1).check();
+  const [archive] = await Promise.all([page.waitForEvent('download'), page.getByRole('button', { name: '导出 2 个任务' }).click()]);
+  expect(archive.suggestedFilename()).toMatch(/\.zip$/);
   await page.locator('.sub-toolbar button', { hasText: '全部放进画布' }).first().click();
 
   /* 回到工作台，两张都在画布上 */
@@ -170,34 +189,29 @@ test('画布：框选、右键对齐、连线、撤销，刷新后仍在', async
   await open(page);
   await ensureLogin(page);
 
-  /* 没有种子数据：先生成两张并都放进画布 */
+  await page.keyboard.press('ControlOrMeta+a');
+  await page.keyboard.press('Delete');
   await generate(page, '2 张');
-  const cards = page.locator('.cvs-inbox-card');
-  await expect(cards.first()).toBeVisible({ timeout: 30_000 });
-  while (await cards.count()) {
-    await cards.first().locator('.cvs-inbox-add').click();
-  }
 
   const vp = page.locator('#cvsViewport');
   const box = (await vp.boundingBox())!;
   await page.keyboard.press('f');
 
-  /* 空白处直接拖是平移画布，不会选中任何元素 */
+  /* 空格拖动会平移画布。 */
   await page.mouse.move(box.x + 6, box.y + 6);
+  await page.keyboard.down('Space');
   await page.mouse.down();
   await page.mouse.move(box.x + 30, box.y + 30, { steps: 4 });
   await page.mouse.up();
+  await page.keyboard.up('Space');
   await expect(page.locator('#cvsWorld .cvs-el.sel')).toHaveCount(0);
   await page.keyboard.press('f');
 
-  /* 按住 Alt（Windows）/ Command（Mac）在空白处拖出选框，框住全部元素 */
-  const mod = process.platform === 'darwin' ? 'Meta' : 'Alt';
+  /* 空白处直接拖动即可框选。 */
   await page.mouse.move(box.x + 6, box.y + 6);
-  await page.keyboard.down(mod);
   await page.mouse.down();
   await page.mouse.move(box.x + box.width - 6, box.y + box.height - 6, { steps: 8 });
   await page.mouse.up();
-  await page.keyboard.up(mod);
   const n = await page.locator('#cvsWorld .cvs-el').count();
   expect(n).toBeGreaterThanOrEqual(2);
   await expect(page.locator('#cvsWorld .cvs-el.sel')).toHaveCount(n);
@@ -257,13 +271,8 @@ test('素材库：批量下载；打包成帖、写配文、手机预览、导�
   await open(page);
   await ensureLogin(page);
 
-  /* 前面的用例只存了一张：再生成一批，全部放进画布并保存，保证素材库至少两项 */
+  /* 生成一批并保存，保证素材库至少两项。 */
   await generate(page, '2 张');
-  const cards = page.locator('.cvs-inbox-card');
-  await expect(cards.first()).toBeVisible({ timeout: 30_000 });
-  while (await cards.count()) {
-    await cards.first().locator('.cvs-inbox-add').click();
-  }
   await page.keyboard.press('ControlOrMeta+a');
   await page.locator('.cvs-foot .btn', { hasText: '保存到素材库' }).click();
   await expect(page.locator('.cvs-foot .btn', { hasText: '保存到素材库' })).toHaveCount(0);
@@ -390,12 +399,13 @@ test('画布：本地图片裁切成多个比例、本地视频取帧，成品�
   await chooser.setFiles([png, mp4]);
   await expect(page.locator('#cvsWorld .cvs-el.cvs-media')).toHaveCount(before + 2, { timeout: 20_000 });
 
-  /* 图片：裁切成默认的 3 个比例 */
+  /* 图片：手动选择三个比例。 */
   const img = page.locator('#cvsWorld .cvs-el.cvs-media', { has: page.locator('img') }).first();
   await img.click({ button: 'right', position: { x: 6, y: 6 } });
   await page.locator('.cvs-menu-item', { hasText: '裁切 / 平台尺寸' }).click();
   await expect(page.locator('.crop-modal')).toBeVisible();
   await expect(page.locator('.crop-box')).toBeVisible();
+  for (const ratio of ['1:1', '4:5', '16:9']) await page.locator('.crop-ratio', { hasText: ratio }).click();
   await page.locator('.crop-modal .btn.primary', { hasText: '裁出 3 张' }).click();
   await expect(page.locator('.crop-modal')).toHaveCount(0, { timeout: 20_000 });
   await expect(page.locator('#cvsWorld .cvs-el.cvs-media')).toHaveCount(before + 5);
@@ -418,12 +428,9 @@ test('画布：本地图片裁切成多个比例、本地视频取帧，成品�
 test('画布：批注改图、改参数再生成、并排对比', async ({ page }) => {
   await open(page);
   await ensureLogin(page);
-  await generate(page, '2 张');
-  const cards = page.locator('.cvs-inbox-card');
-  await expect(cards.first()).toBeVisible({ timeout: 30_000 });
   await page.keyboard.press('ControlOrMeta+a');
   await page.keyboard.press('Delete');
-  while (await cards.count()) await cards.first().locator('.cvs-inbox-add').click();
+  await generate(page, '2 张');
   const media = page.locator('#cvsWorld .cvs-el.cvs-media');
   await expect(media.first()).toBeVisible();
   const total0 = await media.count();
@@ -462,6 +469,7 @@ test('画布：批注改图、改参数再生成、并排对比', async ({ page 
   await expect(media.first().locator('.cvs-annot-n')).toHaveText(/✎ 1/);
 
   /* 改参数再生成 */
+  const selectedSource = await media.first().locator('img').getAttribute('src');
   await media.first().click({ button: 'right', position: { x: 8, y: 8 } });
   await page.locator('.cvs-menu-item', { hasText: '改参数再生成' }).click();
   await expect(page.locator('.regen-modal')).toBeVisible();
@@ -469,6 +477,7 @@ test('画布：批注改图、改参数再生成、并排对比', async ({ page 
   await page.locator('.regen-modal .btn.primary', { hasText: '重新生成' }).click();
   await expect(page.locator('.regen-modal')).toHaveCount(0, { timeout: 20_000 });
   await expect.poll(async () => (await jobsOf()).some((j) => j.name.startsWith('改参数 · 比例'))).toBe(true);
+  expect((await jobsOf()).find((j) => j.name.startsWith('改参数 · 比例'))?.refs.map(({ src }) => src)).toEqual([selectedSource]);
 
   /* 并排对比：选中两个，采用其中一个 */
   await page.keyboard.press('ControlOrMeta+a');
@@ -481,24 +490,21 @@ test('画布：批注改图、改参数再生成、并排对比', async ({ page 
   void total0;
 });
 
-test('组图：锚点出多张、整批放进画布并成组，一致性检查；项目画板页', async ({ page }) => {
+test('组图：选择变化轴，自动排列并可分组操作；项目画板页', async ({ page }) => {
   await open(page);
   await ensureLogin(page);
-  await generate(page, '1 张');
-  const cards = page.locator('.cvs-inbox-card');
-  await expect(cards.first()).toBeVisible({ timeout: 30_000 });
   await page.keyboard.press('ControlOrMeta+a');
   await page.keyboard.press('Delete');
-  await cards.first().locator('.cvs-inbox-add').click();
+  await generate(page, '1 张');
   const media = page.locator('#cvsWorld .cvs-el.cvs-media');
   await expect(media).toHaveCount(1);
 
   await media.first().click({ button: 'right', position: { x: 8, y: 8 } });
   await page.locator('.cvs-menu-item', { hasText: '组图（以它为锚点）' }).click();
   await expect(page.locator('.group-modal')).toBeVisible();
-  /* 默认 4 条轴：改一条的方案文字，再取消一条 → 3 张 */
+  await expect(page.locator('.group-axis.on')).toHaveCount(0);
+  for (let i = 0; i < 3; i++) await page.locator('.group-axis .ga-head').nth(i).click();
   await page.locator('.group-axis.on input').first().fill('改为雪地场景，冷色调');
-  await page.locator('.group-axis.on .ga-head').last().click();
   await page.locator('.group-modal .btn.primary', { hasText: '出 3 张' }).click();
   await expect(page.locator('.group-modal')).toHaveCount(0, { timeout: 20_000 });
   const jobs = await page.evaluate(async () => (await (await fetch('/api/bootstrap')).json()).jobs as { name: string; prompt: string; refs: unknown[]; batch?: string; fromCvsId?: string }[]);
@@ -508,12 +514,16 @@ test('组图：锚点出多张、整批放进画布并成组，一致性检查�
   expect(gj.every((j) => j.refs.length === 1 && j.fromCvsId)).toBe(true);
   expect(gj.some((j) => j.prompt.includes('改为雪地场景，冷色调'))).toBe(true);
 
-  /* 整批放进画布并成组：3 张 + 锚点在一个分组里，连线 3 条 */
-  await expect(cards).toHaveCount(3, { timeout: 40_000 });
-  await page.locator('.cvs-inbox .btn', { hasText: '放进画布并成组' }).click();
-  await expect(media).toHaveCount(4);
+  await expect(media).toHaveCount(4, { timeout: 40_000 });
+  await page.keyboard.press('f');
+  await page.keyboard.press('ControlOrMeta+a');
+  await media.first().click({ button: 'right', position: { x: 8, y: 8 } });
+  await page.locator('.cvs-menu-item', { hasText: '归为一组' }).click();
   await expect(page.locator('#cvsWorld .cvs-el.cvs-group')).toHaveCount(1);
   await expect(page.locator('#cvsLinks path.cvs-link')).toHaveCount(3);
+  await page.locator('.cvs-group-head').click({ button: 'right', position: { x: 12, y: 8 } });
+  await page.locator('.cvs-menu-item', { hasText: '选中组内 4 项' }).click();
+  await expect(page.locator('#cvsWorld .cvs-media.sel')).toHaveCount(4);
 
   /* 一致性检查：规则本身在单测里逐条覆盖，这里只验证入口、弹层和结果渲染 */
   await page.keyboard.press('ControlOrMeta+a');
@@ -540,12 +550,9 @@ test('组图：锚点出多张、整批放进画布并成组，一致性检查�
 test('项目快照：保存 / 恢复为新项目（不覆盖当前）、批注刷新后还在、导出上下文包', async ({ page }) => {
   await open(page);
   await ensureLogin(page);
-  await generate(page, '1 张');
-  const cards = page.locator('.cvs-inbox-card');
-  await expect(cards.first()).toBeVisible({ timeout: 30_000 });
   await page.keyboard.press('ControlOrMeta+a');
   await page.keyboard.press('Delete');
-  await cards.first().locator('.cvs-inbox-add').click();
+  await generate(page, '1 张');
   const media = page.locator('#cvsWorld .cvs-el.cvs-media');
   await expect(media).toHaveCount(1);
 
@@ -612,16 +619,14 @@ test('本机工具：没装 yt-dlp / whisper 时展示安装指引，而不是�
 test('Agent：能力卡、生成计划、改参数、确认后才建任务；计划失败如实报错', async ({ page }) => {
   await open(page);
   await ensureLogin(page);
-  await generate(page, '1 张');
-  const cards = page.locator('.cvs-inbox-card');
-  await expect(cards.first()).toBeVisible({ timeout: 30_000 });
   await page.keyboard.press('ControlOrMeta+a');
   await page.keyboard.press('Delete');
-  await cards.first().locator('.cvs-inbox-add').click();
+  await generate(page, '1 张');
   const media = page.locator('#cvsWorld .cvs-el.cvs-media');
   await expect(media).toHaveCount(1);
   const imgId = (await media.first().getAttribute('data-id'))!;
-  await media.first().click({ position: { x: 8, y: 8 } });
+  await media.first().click();
+  await expect(media.first()).toHaveClass(/sel/);
 
   await page.locator('.agent-fab').click();
   await expect(page.locator('.agent-card')).toHaveCount(4);
@@ -723,4 +728,182 @@ test('项目切换器：新建项目的名称输入框不能被「创建」按�
   const create = page.locator('.wm-new .btn', { hasText: '创建' });
   await expect(create).toBeVisible();
   expect((await create.boundingBox())!.width).toBeLessThan(box!.width);
+});
+
+test('生成与画布保存并发时，撤销与重做只影响用户自己的删除', async ({ page }) => {
+  await open(page);
+  await ensureLogin(page);
+  await generate(page, '1 张');
+  const media = page.locator('#cvsWorld .cvs-media');
+  const originalId = (await media.last().getAttribute('data-id'))!;
+  const original = page.locator(`#cvsWorld [data-id="${originalId}"]`);
+  let resume!: () => void;
+  let intercepted!: () => void;
+  const release = new Promise<void>((resolve) => { resume = resolve; });
+  const started = new Promise<void>((resolve) => { intercepted = resolve; });
+  let held = false;
+  await page.route('**/api/boards/*', async (route) => {
+    if (!held && route.request().method() === 'PUT' && !route.request().postDataJSON().items.some(({ id }: { id: string }) => id === originalId)) {
+      held = true;
+      intercepted();
+      await release;
+    }
+    await route.continue();
+  });
+  try {
+    await original.click();
+    await page.keyboard.press('Delete');
+    await started;
+    await generate(page, '1 张');
+    const newId = (await media.last().getAttribute('data-id'))!;
+    const generated = page.locator(`#cvsWorld [data-id="${newId}"]`);
+    await expect(original).toHaveCount(0);
+    resume();
+    await page.keyboard.press('ControlOrMeta+z');
+    await expect(original).toHaveCount(1);
+    await expect(generated).toHaveCount(1);
+    await page.keyboard.press('ControlOrMeta+Shift+z');
+    await expect(original).toHaveCount(0);
+    await expect.poll(async () => {
+      const response = await page.request.get('/api/bootstrap');
+      const data = await response.json();
+      const ids = data.boards[data.ui.ws || data.projects[0].id].items.map(({ id }: { id: string }) => id);
+      return ids.includes(newId) && !ids.includes(originalId);
+    }).toBe(true);
+    await page.reload();
+    await expect(original).toHaveCount(0);
+    await expect(generated).toHaveCount(1);
+  } finally {
+    resume();
+  }
+});
+
+test('画幅、自定义运镜、原图参考拖入与调整顺序，参数立即刷新后保留', async ({ page }) => {
+  await open(page);
+  await page.locator('.side-item', { hasText: '图像创作' }).click();
+  await expect(page.locator('.cvs-bar [title="从电脑选文件"]')).toHaveCount(0);
+  await page.getByRole('button', { name: '4:3', exact: true }).click();
+  const refs = page.locator('.ref-thumb');
+  const images = await page.evaluateHandle(async () => {
+    const data = new DataTransfer();
+    const canvas = document.createElement('canvas');
+    canvas.width = canvas.height = 48;
+    const context = canvas.getContext('2d')!;
+    for (const color of ['red', 'blue']) {
+      context.fillStyle = color;
+      context.fillRect(0, 0, 48, 48);
+      const blob = await new Promise<Blob>((resolve) => canvas.toBlob((image) => resolve(image!)));
+      data.items.add(new File([blob], `${color}.png`, { type: 'image/png' }));
+    }
+    return data;
+  });
+  await page.locator('.ref-block').dispatchEvent('drop', { dataTransfer: images });
+  await expect(refs).toHaveCount(2);
+  const first = await refs.first().locator('img').getAttribute('src');
+  await refs.first().dragTo(refs.nth(1));
+  await expect(refs.nth(1).locator('img')).toHaveAttribute('src', first!);
+
+  await page.locator('.side-item', { hasText: '视频创作' }).click();
+  const videoFile = await page.evaluateHandle(async () => {
+    const canvas = document.createElement('canvas');
+    canvas.width = canvas.height = 48;
+    const stream = canvas.captureStream(15);
+    const recorder = new MediaRecorder(stream, { mimeType: 'video/webm' });
+    const recorded = new Promise<Blob>((resolve) => { recorder.ondataavailable = ({ data }) => resolve(data); });
+    recorder.start();
+    canvas.getContext('2d')!.fillRect(0, 0, 48, 48);
+    await new Promise((resolve) => setTimeout(resolve, 250));
+    recorder.stop();
+    const data = new DataTransfer();
+    data.items.add(new File([await recorded], 'reference.webm', { type: 'video/webm' }));
+    for (const track of stream.getTracks()) track.stop();
+    return data;
+  });
+  await page.locator('.ref-block').dispatchEvent('drop', { dataTransfer: videoFile });
+  await expect(refs.locator('video')).toHaveCount(1);
+  await expect(refs).toContainText('参考视频');
+  await page.getByRole('button', { name: '竖版 3:4', exact: true }).click();
+  await expect(page.getByRole('button', { name: '横版 4:3', exact: true })).toBeVisible();
+  await page.getByRole('button', { name: '自定义', exact: true }).click();
+  const camera = page.getByRole('textbox', { name: '自定义运镜' });
+  await expect(camera).toHaveValue('');
+  await camera.pressSequentially('固定机位后缓慢推进');
+  await page.reload();
+  await expect(camera).toHaveValue('固定机位后缓慢推进');
+  await expect(page.getByRole('button', { name: '竖版 3:4', exact: true })).toHaveClass(/on/);
+  await page.locator('.side-item', { hasText: '图像创作' }).click();
+  await expect(page.getByRole('button', { name: '4:3', exact: true })).toHaveClass(/on/);
+});
+
+test('四角缩放、批量发散逐图提交和记住上次方向', async ({ page }) => {
+  await open(page);
+  await ensureLogin(page);
+  await topup(page, '支付宝');
+  await page.keyboard.press('ControlOrMeta+a');
+  await page.keyboard.press('Delete');
+  await generate(page, '2 张');
+  const media = page.locator('#cvsWorld .cvs-media');
+  const image = media.first();
+  await image.click();
+  await expect(image.locator('.cvs-grip')).toHaveCount(4);
+  const old = (await image.boundingBox())!;
+  const corner = (await image.locator('.cvs-grip.nw').boundingBox())!;
+  await page.mouse.move(corner.x + corner.width - 4, corner.y + corner.height - 4);
+  await page.mouse.down();
+  await page.mouse.move(corner.x - 25, corner.y - 20, { steps: 4 });
+  await page.mouse.up();
+  const resized = (await image.boundingBox())!;
+  expect(resized.width).toBeGreaterThan(old.width + 10);
+  expect(resized.x + resized.width).toBeCloseTo(old.x + old.width, 0);
+
+  await page.keyboard.press('ControlOrMeta+a');
+  await page.getByRole('button', { name: '批量发散', exact: true }).click();
+  const panel = page.locator('.diverge-panel');
+  const selected = panel.locator('.diverge-axis.on');
+  await expect(selected).toHaveCount(0);
+  await panel.getByRole('button', { name: /换视角/ }).click();
+  await panel.getByRole('button', { name: '取消' }).click();
+  await page.getByRole('button', { name: '批量发散', exact: true }).click();
+  await expect(selected).toHaveCount(1);
+  await panel.getByRole('textbox', { name: '自定义发散方向' }).fill('改成水彩风格');
+  const request = page.waitForRequest((item) => item.url().endsWith('/api/jobs') && item.method() === 'POST');
+  await panel.getByRole('button', { name: '开始发散' }).click();
+  const { jobs } = (await request).postDataJSON();
+  expect(jobs).toHaveLength(4);
+  expect(new Set(jobs.map((job: { fromCvsId: string }) => job.fromCvsId)).size).toBe(2);
+  expect(jobs.filter((job: { prompt: string }) => job.prompt.includes('改成水彩风格'))).toHaveLength(2);
+  await expect(media).toHaveCount(6, { timeout: 30_000 });
+});
+
+test('本地图片裁切选项默认空白并记住上次选择', async ({ page }) => {
+  await open(page);
+  await page.keyboard.press('ControlOrMeta+a');
+  await page.keyboard.press('Delete');
+  const imageFile = await page.evaluateHandle(async () => {
+    const canvas = document.createElement('canvas');
+    canvas.width = 120;
+    canvas.height = 100;
+    canvas.getContext('2d')!.fillRect(0, 0, 120, 100);
+    const image = await new Promise<Blob>((resolve) => canvas.toBlob((image) => resolve(image!)));
+    const transfer = new DataTransfer();
+    transfer.items.add(new File([image], 'crop-reference.png', { type: 'image/png' }));
+    return transfer;
+  });
+  const viewport = page.locator('#cvsViewport');
+  const box = (await viewport.boundingBox())!;
+  await viewport.dispatchEvent('drop', { dataTransfer: imageFile, clientX: box.x + 100, clientY: box.y + 130 });
+  const source = page.locator('#cvsWorld .cvs-media').first();
+  await expect(source).toBeVisible();
+  await page.keyboard.press('f');
+  await source.click({ button: 'right' });
+  await page.locator('.cvs-menu-item', { hasText: '裁切 / 平台尺寸' }).click();
+  const dialog = page.locator('.crop-modal');
+  await expect(dialog.locator('.crop-ratio.on')).toHaveCount(0);
+  await dialog.locator('.crop-ratio', { hasText: '4:5' }).click();
+  await dialog.locator('.icon-btn').first().click();
+  await source.click({ button: 'right' });
+  await page.locator('.cvs-menu-item', { hasText: '裁切 / 平台尺寸' }).click();
+  await expect(dialog.locator('.crop-ratio.on')).toContainText('4:5');
+  await dialog.getByRole('button', { name: '裁出 1 张' }).click();
+  await expect(page.locator('#cvsWorld .cvs-media')).toHaveCount(2, { timeout: 20_000 });
 });

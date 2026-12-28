@@ -1,6 +1,7 @@
 import type { Board, Bootstrap, MediaType, ServerEvent, WalletDto } from '@aigc/shared';
 import { TYPE_KEYS, VIDEO_DUR_DEF, VIDEO_DUR_MIN, pickVideoResolution } from '@aigc/shared';
-import { api, subscribe } from '../lib/api';
+import { api, ApiError, subscribe } from '../lib/api';
+import { includeInHistory, rebaseBoard, snapOf } from './boardSync';
 import { getState, setState, useStore, type State } from './index';
 import { emptyBoard, modelsFor } from './selectors';
 import { toast } from './toast';
@@ -42,7 +43,7 @@ export function fixParams(s: State) {
   }
 }
 
-const UI_KEYS = ['formOpen', 'agentDock', 'canvasOpen', 'ws', 'type'] as const;
+const UI_KEYS = ['formOpen', 'agentDock', 'canvasOpen', 'ws', 'type', 'adv', 'params', 'customCamera', 'divergeAxes', 'groupAxes', 'cropRatios', 'platformPicks', 'libraryOrder'] as const;
 
 let subscribed = false;
 let walletPoll: ReturnType<typeof setInterval> | null = null;
@@ -77,44 +78,41 @@ function startWalletPoll() {
 export async function boot() {
   try {
     const b = await api.get<Bootstrap>('/api/bootstrap');
-    /* 本地有没写进服务的画板改动：以本地为准（再补写一次），别让服务端的旧版本盖掉 */
-    const keep = new Map<string, Board>();
-    for (const ws of dirtyBoards) {
-      const local = getState().boards[ws];
-      if (local && b.projects.some((p) => p.id === ws)) keep.set(ws, local);
-    }
-    /* 重连补拉不是用户操作：不进撤销栈 */
-    silently(() => setState((s) => {
+    const firstBoot = !getState().ready;
+    syncFromServer(() => setState((s) => {
       s.app = b.app;
       s.projects = b.projects;
       s.jobs = b.jobs;
       s.results = b.results;
       s.wallet = b.wallet;
       s.session = b.session;
-      s.boards = b.boards;
+      for (const p of b.projects) receiveBoard(s, p.id, b.boards[p.id] ?? emptyBoard());
+      const projectIds = new Set(b.projects.map((p) => p.id));
+      for (const ws of Object.keys(s.boards)) {
+        if (!projectIds.has(ws)) {
+          delete s.boards[ws];
+          dirtyBoards.delete(ws);
+          serverBoards.delete(ws);
+          lastSnap.delete(ws);
+        }
+      }
       s.aesthetic = b.aesthetic;
       s.posts = b.posts;
       s.models = b.models;
       s.channels = b.channels;
       s.settings = b.settings;
       s.apiKeys = b.apiKeys;
-      const ui = b.ui as Partial<Record<(typeof UI_KEYS)[number], unknown>>;
-      if (typeof ui.formOpen === 'boolean') s.formOpen = ui.formOpen;
-      if (typeof ui.agentDock === 'boolean') s.agentDock = ui.agentDock;
-      if (typeof ui.canvasOpen === 'boolean') s.canvasOpen = ui.canvasOpen;
-      if (typeof ui.type === 'string' && (TYPE_KEYS as string[]).includes(ui.type)) s.type = ui.type as MediaType;
-      s.ws = typeof ui.ws === 'string' && b.projects.some((p) => p.id === ui.ws) ? ui.ws : b.projects[0]?.id || '';
-      for (const [ws, local] of keep) s.boards[ws] = local;
-      for (const p of b.projects) if (!s.boards[p.id]) s.boards[p.id] = emptyBoard();
+      if (firstBoot) restoreUi(s, { ...b.ui, ...pendingUi });
+      if (!projectIds.has(s.ws)) s.ws = b.projects[0]?.id || '';
       fixParams(s);
       s.ready = true;
       s.bootError = null;
     }));
     for (const [ws, board] of Object.entries(getState().boards)) {
-      lastSaved.set(ws, board);
       lastSnap.set(ws, snapOf(board));
     }
-    for (const ws of keep.keys()) scheduleSave(ws);
+    for (const ws of dirtyBoards) scheduleSave(ws);
+    if (Object.keys(pendingUi).length) scheduleUi();
     /* 批注：服务端存着的先灌回来（和刷新前一样继续标） */
     void api
       .get<{ annotations: Record<string, Record<string, import('../canvas/annot').Annot[]>> }>('/api/annotations')
@@ -136,7 +134,7 @@ export async function boot() {
         /* 断线重连后补一次全量，避免漏掉断线期间的事件 */
         if (ok && !was) void boot();
       });
-      setTimeout(() => toast('ai', '欢迎来到 AIGC 创作台', '写一句提示词就能生成；完成后在画布顶部「最新生成」里挑。'), 400);
+      setTimeout(() => toast('ai', '欢迎来到 AIGC 创作台', '写下提示词，生成结果会自动排入画布。'), 400);
     }
   } catch (e) {
     setState((s) => void (s.bootError = (e as Error).message || '连不上本机服务'));
@@ -147,6 +145,12 @@ export function applyEvent(raw: unknown) {
   const e = raw as ServerEvent;
   if (e.type === 'notice') {
     toast(e.level, e.title, e.desc);
+    return;
+  }
+  if (e.type === 'board') {
+    syncFromServer(() => setState((s) => {
+      if (s.projects.some((project) => project.id === e.ws)) receiveBoard(s, e.ws, e.board);
+    }));
     return;
   }
   setState((s) => {
@@ -198,7 +202,7 @@ export function applyEvent(raw: unknown) {
         delete s.future[e.id];
         s.libSelect = [];
         dirtyBoards.delete(e.id);
-        lastSaved.delete(e.id);
+        serverBoards.delete(e.id);
         lastSnap.delete(e.id);
         if (s.ws === e.id) s.ws = s.projects[0]?.id || '';
         break;
@@ -220,14 +224,43 @@ export function applyEvent(raw: unknown) {
 
 /* ---------------- 画板持久化 + 撤销快照 ---------------- */
 
-const lastSaved = new Map<string, Board>();
+const serverBoards = new Map<string, Board>();
 const lastSnap = new Map<string, string>();
 const saveTimers = new Map<string, ReturnType<typeof setTimeout>>();
+const savingBoards = new Set<string>();
 /** 改了但还没确认写进本机服务的画板：断线重连后要保留本地版本并补写，不能被服务端旧版本覆盖 */
 const dirtyBoards = new Set<string>();
 let applyingSnap = false;
 /** 正在写撤销栈：嵌套 setState 通知时不要再当成一次画板改动 */
 let recordingHistory = false;
+let receiving = false;
+
+function syncFromServer(apply: () => void) {
+  receiving = true;
+  try {
+    silently(apply);
+  } finally {
+    receiving = false;
+  }
+}
+
+function receiveBoard(state: State, ws: string, board: Board, acknowledged?: Board) {
+  const previous = serverBoards.get(ws);
+  if (previous && (previous.revision ?? 0) >= (board.revision ?? 0)) return;
+  const local = state.boards[ws];
+  if (local && previous) {
+    const knownIds = new Set([...previous.items, ...local.items, ...(acknowledged?.items ?? [])].map(({ id }) => id));
+    const items = board.items.filter(({ id }) => !knownIds.has(id));
+    if (items.length) {
+      const newIds = new Set(items.map(({ id }) => id));
+      const additions = { items, links: board.links.filter(({ from, to }) => newIds.has(from) || newIds.has(to)) };
+      if (state.history[ws]) state.history[ws] = state.history[ws].map((snapshot) => includeInHistory(snapshot, additions));
+      if (state.future[ws]) state.future[ws] = state.future[ws].map((snapshot) => includeInHistory(snapshot, additions));
+    }
+  }
+  state.boards[ws] = local && dirtyBoards.has(ws) ? rebaseBoard(acknowledged ?? previous ?? emptyBoard(), local, board) : board;
+  serverBoards.set(ws, board);
+}
 
 /**
  * 产出从画布上拿掉（删除 / 撤销 / 清空）后：没有任何画板还引用它、又没存进素材库的，退回草稿箱。
@@ -245,39 +278,54 @@ export function releaseCanvasOrphans() {
   for (const r of orphans) void api.patch(`/api/results/${r.id}`, { home: 'draft' }).catch(() => {});
 }
 
-export const snapOf = (b: Board) => JSON.stringify({ i: b.items, l: b.links });
-
 function scheduleSave(ws: string) {
   dirtyBoards.add(ws);
   const t = saveTimers.get(ws);
   if (t) clearTimeout(t);
   saveTimers.set(
     ws,
-    setTimeout(() => {
+    setTimeout(async () => {
       saveTimers.delete(ws);
+      if (!dirtyBoards.has(ws) || savingBoards.has(ws)) return;
       const b = getState().boards[ws];
       if (!b || !getState().projects.some((p) => p.id === ws)) {
         dirtyBoards.delete(ws);
         return;
       }
-      api
-        .put(`/api/boards/${ws}`, b)
-        .then(() => {
-          /* 写的过程中又改了的话，新的那次定时器会负责，这里不能提前清标记 */
-          if (getState().boards[ws] === b) dirtyBoards.delete(ws);
-        })
-        .catch(() => toast('warn', '画板没能保存', '本机服务可能已停止，恢复连接后会自动补写'));
+      savingBoards.add(ws);
+      let retry = true;
+      try {
+        const { board } = await api.put<{ board: Board }>(`/api/boards/${ws}`, { ...b, revision: serverBoards.get(ws)?.revision ?? 0 });
+        if (getState().boards[ws] === b) dirtyBoards.delete(ws);
+        syncFromServer(() => setState((s) => {
+          if (s.boards[ws]) receiveBoard(s, ws, board, b);
+        }));
+      } catch (error) {
+        const conflict = error instanceof ApiError && error.status === 409 ? (error.body as { board?: Board })?.board : undefined;
+        if (conflict) {
+          syncFromServer(() => setState((s) => {
+            if (s.boards[ws]) receiveBoard(s, ws, conflict);
+          }));
+        } else {
+          retry = false;
+          toast('warn', '画板没能保存', '恢复连接后会补写');
+        }
+      } finally {
+        savingBoards.delete(ws);
+        if (retry && dirtyBoards.has(ws)) scheduleSave(ws);
+      }
     }, 350),
   );
 }
 
 /** 不进撤销栈的改动（比如文字实测宽高回写）放在这里面执行 */
 export function silently(fn: () => void) {
+  const previous = applyingSnap;
   applyingSnap = true;
   try {
     fn();
   } finally {
-    applyingSnap = false;
+    applyingSnap = previous;
   }
 }
 
@@ -290,10 +338,9 @@ export function startPersistence() {
     if (recordingHistory) return;
     if (s.boards !== prev.boards) {
       for (const [ws, board] of Object.entries(s.boards)) {
-        if (lastSaved.get(ws) === board) continue;
-        lastSaved.set(ws, board);
-        scheduleSave(ws);
         const prevBoard = prev.boards[ws];
+        if (prevBoard === board) continue;
+        if (!receiving) scheduleSave(ws);
         if (!prevBoard || (prevBoard.items === board.items && prevBoard.links === board.links)) continue;
         const k = snapOf(board);
         /* 本次会话新建的项目没有快照：以改动前的画板作为第一个撤销点 */
@@ -319,7 +366,7 @@ export function startPersistence() {
         lastSnap.set(ws, k);
       }
     }
-    if (UI_KEYS.some((k) => s[k] !== prev[k])) scheduleUi();
+    if (prev.ready && !receiving) noteUiChanges(s, prev);
     if (s.annotCache !== prev.annotCache) scheduleAnnots();
   });
 }
@@ -342,15 +389,69 @@ function scheduleAnnots() {
 }
 const annotSaved = new Map<string, string>();
 
+const UI_STORAGE = 'aigc:pending-ui';
+let pendingUi: Record<string, unknown> = {};
+try {
+  pendingUi = JSON.parse(localStorage.getItem(UI_STORAGE) || '{}') || {};
+} catch {
+  // 禁用浏览器存储时仍可保存到本机服务。
+}
+
+function restoreUi(state: State, ui: Record<string, unknown>) {
+  for (const key of ['formOpen', 'agentDock', 'canvasOpen', 'adv', 'customCamera'] as const) {
+    if (typeof ui[key] === 'boolean') state[key] = ui[key];
+  }
+  for (const key of ['divergeAxes', 'groupAxes', 'cropRatios', 'platformPicks', 'libraryOrder'] as const) {
+    if (Array.isArray(ui[key])) state[key] = ui[key].filter((item): item is string => typeof item === 'string');
+  }
+  if (typeof ui.ws === 'string') state.ws = ui.ws;
+  if (TYPE_KEYS.includes(ui.type as MediaType)) state.type = ui.type as MediaType;
+  const params = ui.params as Partial<State['params']> | undefined;
+  for (const type of TYPE_KEYS) {
+    const saved = params?.[type];
+    if (saved && typeof saved === 'object') Object.assign(state.params[type], saved);
+  }
+}
+
+function cachePendingUi() {
+  try {
+    if (Object.keys(pendingUi).length) localStorage.setItem(UI_STORAGE, JSON.stringify(pendingUi));
+    else localStorage.removeItem(UI_STORAGE);
+  } catch {
+    // 服务端保存不依赖浏览器存储。
+  }
+}
+
+function noteUiChanges(state: State, previous: State) {
+  const changed = UI_KEYS.filter((key) => state[key] !== previous[key]);
+  if (!changed.length) return;
+  for (const key of changed) pendingUi[key] = state[key];
+  cachePendingUi();
+  scheduleUi();
+}
+
 let uiTimer: ReturnType<typeof setTimeout> | null = null;
+let savingUi = false;
 function scheduleUi() {
   if (uiTimer) clearTimeout(uiTimer);
-  uiTimer = setTimeout(() => {
-    const s = getState();
-    const ui: Record<string, unknown> = {};
-    for (const k of UI_KEYS) ui[k] = s[k];
-    api.put('/api/ui', ui).catch(() => {});
-  }, 600);
+  uiTimer = setTimeout(async () => {
+    uiTimer = null;
+    if (savingUi || !Object.keys(pendingUi).length) return;
+    savingUi = true;
+    const sent = { ...pendingUi };
+    try {
+      await api.put('/api/ui', sent);
+      for (const key of Object.keys(sent)) {
+        if (pendingUi[key] === sent[key]) delete pendingUi[key];
+      }
+      cachePendingUi();
+      if (Object.keys(pendingUi).length) scheduleUi();
+    } catch {
+      // 下次重连时补写，刷新期间保留刚修改的参数。
+    } finally {
+      savingUi = false;
+    }
+  }, 250);
 }
 
 function applySnap(ws: string, k: string) {

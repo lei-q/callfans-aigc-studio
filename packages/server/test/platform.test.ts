@@ -516,7 +516,9 @@ describe('2026-11-23 接入变更：条款同意、统一 Key、来源标识、3
     core.store.jobs.put(job as never);
     (core.runner as unknown as { finish: (j: unknown, o: unknown[]) => void }).finish(job, [{ src: '/files/media/a.png', thumb: '/files/media/a.png', mime: 'image/png' }]);
     expect(core.store.jobs.get('j-short')?.status).toBe('succeeded');
-    expect(notes.join('\n')).toContain('请求 3 张，平台只返回 1 张');
+    expect(notes.join('\n')).toContain('请求 3 张，实际 1 张');
+    expect(core.store.jobs.get('j-short')?.outputNote).toBeTruthy();
+    expect(core.store.board(job.ws).items).toHaveLength(1);
   });
 });
 
@@ -897,6 +899,41 @@ describe('平台媒体模型与生成', () => {
     expect(body).toMatchObject({ seconds: '5', ratio: '16:9', resolution: '720P' });
     expect(body).not.toHaveProperty('size');
     expect(urls.some((u) => u.endsWith('/v1/videos/vid1/content'))).toBe(true);
+  });
+
+  it('Seedance 与 Wan 多张图按各自的网关协议上传，参考视频在计费接口前拦截', async () => {
+    const core = await makeFssCore();
+    fakeLogin(core);
+    const body: Record<string, unknown>[] = [];
+    vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => {
+      if (isCatalog(url)) return jsonRes(200, CATALOG);
+      if (url.endsWith('/app/llm-keys')) return jsonRes(200, { key: 'sk-test', keyId: 'k1', expiresAt: null });
+      if (url.endsWith('/v1/videos')) {
+        body.push(JSON.parse(String(init?.body)));
+        return jsonRes(200, { id: 'multi', status: 'queued' });
+      }
+      if (url.endsWith('/v1/videos/multi')) return jsonRes(200, { id: 'multi', status: 'completed', seconds: 3 });
+      if (url.endsWith('/v1/videos/multi/content')) return new Response('mp4', { headers: { 'Content-Type': 'video/mp4' } });
+      return jsonRes(404, { error: { message: 'unexpected' } });
+    }));
+    const model = platformMediaModels(CATALOG.data as never).find((item) => item.type === 'video')!;
+    const dataUrl = await (await Jimp.create(640, 480, 0xff2244ff)).getBase64Async(Jimp.MIME_PNG);
+    const ctx: RunContext = {
+      signal: new AbortController().signal, progress: () => {}, setUpstream: () => {},
+      save: async (_buf, mime) => ({ src: '/files/media/test.mp4', mime }),
+      resolveRef: async () => ({ dataUrl, mime: 'image/png' }),
+    };
+    const job: Job = {
+      id: 'test', name: 't', type: 'video', ws: 'w1', model: model.id, prompt: '街景',
+      count: 1, status: 'running', cost: 0, createdAt: 0, results: [], ratio: '4:3', cam: '低机位推进',
+      videoRefMode: 'reference', refs: Array.from({ length: 5 }, (_, i) => ({ src: `/files/uploads/img${i}.png`, w: 0.6 })),
+    };
+    await core.platformMedia.run(job, { ...model, upstream: 'seedance-2.0' }, ctx);
+    expect(body[0]).toMatchObject({ ratio: '4:3', prompt: '街景，运镜：低机位推进', content: Array(5).fill({ type: 'image_url', role: 'reference_image' }) });
+    await core.platformMedia.run({ ...job, videoRefMode: 'frames', refs: job.refs.slice(0, 2) }, { ...model, upstream: 'wan3.0-video' }, ctx);
+    expect(body[1]).toMatchObject({ ratio: '4:3', media: [{ type: 'first_frame' }, { type: 'last_frame' }] });
+    await expect(core.platformMedia.run({ ...job, refs: [{ src: '/files/uploads/example.mp4', kind: 'video', w: 0.6 }] }, { ...model, upstream: 'wan3.0-video' }, ctx)).rejects.toThrow('尚未开放参考视频提交');
+    expect(body).toHaveLength(2);
   });
 
   it('视频超过 10 分钟仍在生成：不判失败，自动延长等待并小字提示耐心等待', async () => {

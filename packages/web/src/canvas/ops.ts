@@ -2,9 +2,8 @@ import type { AgentEnhanceReply, AgentPlanReply, AgentPlanStep, AgentResult, Boa
 import {
   DIVERGE_AXES,
   GROUP_AXES,
-  GROUP_DEFAULT,
+  MAX_JOB_BATCH,
   MAX_REFS,
-  PLATFORM_DEFAULT,
   PLATFORMS,
   TYPES,
   VIDEO_DUR_DEF,
@@ -25,13 +24,13 @@ import {
   type LinkPreview,
 } from '@aigc/shared';
 import { api } from '../lib/api';
-import { copyText, downloadText, pickFiles, readText, thumbOf } from '../lib/util';
+import { copyText, downloadText, downloadUrl, pickFiles, readText, thumbOf } from '../lib/util';
 import { getState, setState, type State } from '../store';
-import { addToAesthetic, batchDownload, canAfford, jobBody, refOfResult, uploadFiles } from '../store/actions';
+import { addRefs, addToAesthetic, batchDownload, canAfford, jobBody, refOfResult, uploadFiles } from '../store/actions';
 import { fixParams, releaseCanvasOrphans, silently } from '../store/data';
 import { boardOf, canvasHas, canvasItems, canvasLinks, canvasSelItems, emptyBoard, jobById, modelOf, resultById, savedToLib, wsShort } from '../store/selectors';
 import { toast, toastError } from '../store/toast';
-import { CVS_AR, CVS_H_NODE, CVS_H_POST, CVS_H_WEB, CVS_K_MAX, CVS_K_MIN, CVS_W, CVS_W_TEXT, TEXT_H, TEXT_SIZE_NAME, cvsBounds, cvsItemH, cvsItemW, cvsZ, inGroup } from './geometry';
+import { CVS_AR, CVS_H_NODE, CVS_H_POST, CVS_H_WEB, CVS_W, CVS_W_TEXT, TEXT_H, TEXT_SIZE_NAME, cvsBounds, cvsItemH, cvsItemW, cvsZ, inGroup } from './geometry';
 
 /* ============================================================================
    画布动作：所有对画板数据的修改都从这里走（撤销快照与持久化由数据层统一处理）
@@ -230,7 +229,7 @@ export function groupOpen() {
   const s = getState();
   if (!it || it.kind !== 'media' || it.type !== 'image') return toast('info', '先选中一张图片作为锚点', '组图以它的主体和整体风格为准');
   if (!sourceBase(s, it).trim()) return toast('warn', '这张图没有可用的描述', '换一张生成出来的图当锚点，或先在创作页写好描述');
-  setState((st) => void (st.group = { srcId: it.id, axes: [...GROUP_DEFAULT], adds: {} }));
+  setState((st) => void (st.group = { srcId: it.id, axes: [...st.groupAxes], adds: {} }));
 }
 
 export function checkOpen() {
@@ -273,7 +272,7 @@ export async function groupRun() {
       st.group = null;
       st.canvasSel = [];
     });
-    toast('success', `已排队 ${axes.length} 张`, `${total} 点（平台渠道以实际用量为准）；完成后在顶部收件箱点「整批放进画布并成组」`);
+    toast('success', `已排队 ${axes.length} 张`, '生成后会排在锚点右侧');
     return true;
   } catch (e) {
     toastError(e, '没能加入队列');
@@ -305,7 +304,7 @@ export function placeInboxBatch(group: boolean) {
       const y1 = Math.min(...members.map((i) => i.y)) - pad - head;
       const x2 = Math.max(...members.map((i) => i.x + cvsItemW(i))) + pad;
       const y2 = Math.max(...members.map((i) => i.y + cvsItemH(i))) + pad;
-      mutateBoard((b) => void b.items.unshift({ id: uid('c'), kind: 'group', t: `${src?.t || '组图'} · 一组`, x: Math.round(x1), y: Math.round(y1), w: Math.round(x2 - x1), h: Math.round(y2 - y1 + head) }));
+      mutateBoard((b) => void b.items.unshift({ id: uid('c'), kind: 'group', memberIds: members.map(({ id }) => id), t: `${src?.t || '组图'} · 一组`, x: Math.round(x1), y: Math.round(y1), w: Math.round(x2 - x1), h: Math.round(y2 - y1 + head) }));
     }
   }
   setState((st) => void ((st.canvasOpen = true), (st.canvasSel = placed)));
@@ -323,14 +322,7 @@ export function annotOpen() {
 export function regenOpen() {
   const it = selected()[0];
   setState((s) => void (s.cvsMenu = null));
-  const s = getState();
-  const r = it?.kind === 'media' ? resultById(s, it.rid) : undefined;
-  const j = r ? jobById(s, r.job) : undefined;
-  if (!it || !j) {
-    toast('info', '这个素材没有可改的原任务', '只有生成出来的素材才能改参数再生成；本地上传的、编辑器里改出来的没有');
-    return;
-  }
-  if (j.type === 'audio') return toast('info', '音频请回创作页改参数');
+  if (!it?.src || it.kind !== 'media' || (it.type !== 'image' && it.type !== 'video')) return toast('info', '请选中要修改的图片或视频');
   setState((st) => void (st.regen = { srcId: it.id }));
 }
 
@@ -580,37 +572,31 @@ export async function copyCanvasContext() {
   }
 }
 
-/** 把选中的、来自生成产出的素材打成一个 zip 下载 */
-export function downloadSel() {
-  const rids = selected()
-    .map((i) => i.rid)
-    .filter((x): x is string => !!x);
+export async function downloadSel() {
+  const items = effectiveSelection(getState()).filter(({ src }) => src?.startsWith('/files/'));
   setState((s) => void (s.cvsMenu = null));
+  if (items.length === 1) {
+    const item = items[0];
+    downloadUrl(`/api/download?src=${encodeURIComponent(item.src!)}&name=${encodeURIComponent(item.t || '素材')}`);
+    return;
+  }
+  const rids = (await Promise.all(items.map((item) => item.rid || ensureRid(item.id)))).filter((id): id is string => !!id);
   batchDownload(rids, '画布素材');
 }
 
 export function duplicateSel() {
-  const sel = selected();
+  const state = getState();
+  const sel = canvasSelItems(state);
   if (!sel.length) return;
-  const all = canvasItems(getState());
-  const added: CanvasItem[] = [];
-  const topIds: string[] = [];
-  sel.forEach((i) => {
-    const id = uid('c');
-    topIds.push(id);
-    added.push({ ...JSON.parse(JSON.stringify(i)), id, x: i.x + 26, y: i.y + 26 });
-  });
-  /* 复制分组时把成员一起带上，否则副本是个空框 */
-  sel
-    .filter((i) => i.kind === 'group')
-    .forEach((g) => {
-      all
-        .filter((x) => x.kind !== 'group' && !sel.includes(x) && inGroup(x, g))
-        .forEach((m) => added.push({ ...JSON.parse(JSON.stringify(m)), id: uid('c'), x: m.x + 26, y: m.y + 26 }));
-    });
+  const items = [...new Set([...sel, ...effectiveSelection(state)])];
+  const ids = new Map(items.map(({ id }) => [id, uid('c')]));
+  const added = items.map((item): CanvasItem => ({
+    ...JSON.parse(JSON.stringify(item)), id: ids.get(item.id)!, x: item.x + 26, y: item.y + 26,
+    ...(item.kind === 'group' ? { memberIds: groupMembers(state, item.id).map(({ id }) => ids.get(id)!) } : {}),
+  }));
   mutateBoard((b, s) => {
     b.items.push(...added);
-    s.canvasSel = topIds;
+    s.canvasSel = sel.map(({ id }) => ids.get(id)!);
     s.cvsMenu = null;
   });
   const extra = added.length - sel.length;
@@ -740,13 +726,13 @@ export const resetEl = () =>
     if (i.kind !== 'node' && i.kind !== 'group' && i.kind !== 'text') i.w = CVS_W;
   }, '已恢复原状');
 
-export function resizeItem(id: string, w: number) {
+export function resizeItem(id: string, size: { w: number; x: number; y: number }) {
   mutateBoard((b) => {
     const it = b.items.find((x) => x.id === id);
     if (!it) return;
     /* 手绘：高度随宽度等比走，线条才不会被拉扁 */
-    if (it.kind === 'draw' && it.w && it.h) it.h = Math.max(12, Math.round((it.h * w) / it.w));
-    it.w = Math.round(w);
+    if (it.kind === 'draw' && it.w && it.h) it.h = Math.max(12, Math.round((it.h * size.w) / it.w));
+    Object.assign(it, { w: size.w, x: Math.round(size.x), y: Math.round(size.y) });
   });
 }
 
@@ -773,10 +759,11 @@ export function fitAll(padding = 56) {
     setView({ x: 40, y: 40, k: 1 });
     return;
   }
-  const vw = vp.clientWidth - padding * 2;
-  const vh = vp.clientHeight - padding * 2;
-  const k = Math.round(clamp(Math.min(vw / b.w, vh / b.h), CVS_K_MIN, CVS_K_MAX) * 100) / 100;
-  setView({ k, x: Math.round(padding + (vw - b.w * k) / 2 - b.x1 * k), y: Math.round(padding + (vh - b.h * k) / 2 - b.y1 * k) });
+  const inset = Math.max(0, Math.min(padding, vp.clientWidth / 5, vp.clientHeight / 5));
+  const vw = Math.max(1, vp.clientWidth - inset * 2);
+  const vh = Math.max(1, vp.clientHeight - inset * 2);
+  const k = Math.min(vw / b.w, vh / b.h, 1);
+  setView({ k, x: Math.round(inset + (vw - b.w * k) / 2 - b.x1 * k), y: Math.round(inset + (vh - b.h * k) / 2 - b.y1 * k) });
 }
 
 export function resetView() {
@@ -922,7 +909,7 @@ export function groupSelection() {
   const x2 = Math.max(...sel.map((i) => i.x + cvsItemW(i))) + pad;
   const y2 = Math.max(...sel.map((i) => i.y + cvsItemH(i))) + pad;
   mutateBoard((b, st) => {
-    b.items.unshift({ id: uid('c'), kind: 'group', t: `${wsShort(st, st.ws).name} · 一组`, x: Math.round(x1), y: Math.round(y1), w: Math.round(x2 - x1), h: Math.round(y2 - y1 + head) });
+    b.items.unshift({ id: uid('c'), kind: 'group', memberIds: sel.map(({ id }) => id), t: `${wsShort(st, st.ws).name} · 一组`, x: Math.round(x1), y: Math.round(y1), w: Math.round(x2 - x1), h: Math.round(y2 - y1 + head) });
     st.canvasSel = [];
   });
   toast('success', `已归为一组（${sel.length} 个）`, '拖分组标题栏可以整组移动，标题可以直接改');
@@ -931,6 +918,28 @@ export function groupSelection() {
 export function groupAll() {
   setState((s) => void (s.canvasSel = canvasItems(s).filter((i) => i.kind !== 'group').map((i) => i.id)));
   groupSelection();
+}
+
+/** 新分组记录成员 ID，避免批量处理时把刚好落在边框内的其他素材也算进去。 */
+export function groupMembers(s: State, id: string) {
+  const items = canvasItems(s);
+  const group = items.find((item) => item.id === id && item.kind === 'group');
+  if (!group) return [];
+  const members = Array.isArray(group.memberIds) ? new Set(group.memberIds) : null;
+  return items.filter((item) => item.kind !== 'group' && (members ? members.has(item.id) : inGroup(item, group)));
+}
+
+export function effectiveSelection(s: State) {
+  const ids = new Set(canvasSelItems(s).flatMap((item) => item.kind === 'group' ? groupMembers(s, item.id).map(({ id }) => id) : [item.id]));
+  return canvasItems(s).filter(({ id }) => ids.has(id));
+}
+
+export function selectGroupMembers(id: string) {
+  setState((s) => {
+    s.canvasSel = groupMembers(s, id).map((item) => item.id);
+    s.cvsMenu = null;
+  });
+  agentResync();
 }
 
 /** 展开为导图：以素材为中心向右生成六个方向节点；再点一次就重新布局 */
@@ -1154,125 +1163,100 @@ export function sourceBase(s: State, it: CanvasItem) {
 }
 
 export function divergeOpen() {
-  const it = selected()[0];
-  if (!it) {
-    toast('info', '先选中一个元素', '单击画板上的图片或视频');
-    return;
-  }
-  if (it.kind !== 'media') {
-    toast('info', '这个不能发散', '发散的对象是图片或视频素材');
-    return;
-  }
+  const ids = effectiveSelection(getState()).filter((item) => item.kind === 'media' && (item.type === 'image' || item.type === 'video') && item.src).map((item) => item.id);
+  if (!ids.length) return toast('info', '先选中要发散的图片或视频');
   setState((s) => {
-    s.diverge = { srcId: it.id, axes: [...s.divergeAxes] };
+    s.diverge = { ids, axes: [...s.divergeAxes], instruction: '' };
     s.platforms = null;
     s.cvsMenu = null;
   });
 }
 
 export function platformsOpen() {
-  const it = selected()[0];
-  setState((s) => void (s.cvsMenu = null));
-  if (!it) {
-    toast('info', '先选中一个素材');
-    return;
-  }
-  if (it.kind !== 'media' || it.type !== 'image') {
-    toast('info', '平台适配目前只支持图片', '视频和音频各平台的规格差异更大，后面单独做');
-    return;
-  }
+  const ids = effectiveSelection(getState()).filter((item) => item.kind === 'media' && item.type === 'image' && item.src).map((item) => item.id);
+  if (!ids.length) return toast('info', '先选中要适配的图片');
   setState((s) => {
-    s.platforms = { srcId: it.id, picks: [...PLATFORM_DEFAULT] };
+    s.platforms = { ids, picks: [...s.platformPicks] };
     s.diverge = null;
+    s.cvsMenu = null;
   });
 }
 
 const refFromItem = (s: State, it: CanvasItem) => {
   const r = resultById(s, it.rid);
   if (r) return refOfResult(r, 0.6, 'canvas');
-  const src = it.type === 'image' ? it.src : it.thumb;
-  return src ? { src, w: 0.6, from: 'canvas' as const, t: it.t } : null;
+  const src = it.src;
+  return src && (it.type === 'image' || it.type === 'video') ? { src, kind: it.type, w: 0.6, from: 'canvas' as const, t: it.t } : null;
 };
 
-async function submitJobs(bodies: CreateJobBody[], okTitle: string, okDesc: string) {
+let submittingBatch = false;
+async function submitJobs(bodies: CreateJobBody[]) {
+  if (!bodies.length || submittingBatch) return;
+  if (bodies.length > MAX_JOB_BATCH) return toast('warn', `单次最多 ${MAX_JOB_BATCH} 个任务`, '减少素材或方向后再提交');
+  const s = getState();
+  const total = round1(bodies.reduce((sum, body) => sum + singleUnitCost(body.type, body, modelOf(s, body.model)), 0));
+  if (!canAfford(s, total)) return toast('warn', '点数不足', `当前选择预计需要 ${total} 点`);
+  submittingBatch = true;
   try {
-    await api.post<{ jobs: Job[] }>('/api/jobs', { jobs: bodies });
+    const { jobs } = await api.post<{ jobs: Job[] }>('/api/jobs', { jobs: bodies });
+    const accepted = jobs.filter((job) => job.status !== 'failed').length;
+    if (!accepted) return toast('warn', '任务未通过参数校验', '可在任务记录中查看原因');
     setState((s) => {
       s.diverge = null;
       s.platforms = null;
       s.canvasSel = [];
     });
-    toast('success', okTitle, okDesc);
+    toast(accepted < jobs.length ? 'warn' : 'success', `已排队 ${accepted} 项`, '产出会排在各自参考素材右侧');
   } catch (e) {
     toastError(e);
+  } finally {
+    submittingBatch = false;
   }
 }
 
 export async function divergeRun() {
   const s = getState();
   const d = s.diverge;
-  const it = d ? canvasItems(s).find((i) => i.id === d.srcId) : undefined;
-  if (!d || !it || !it.type || !d.axes.length) return;
-  const base = sourceBase(s, it);
-  if (!base.trim()) {
-    toast('warn', '这个元素没有可用的描述', '换一个来自生成的素材试试');
-    return;
-  }
-  const type = it.type;
-  const p = s.params[type];
-  const model = modelOf(s, p.model);
-  const unit = singleUnitCost(type, p, model);
-  const axes = DIVERGE_AXES.filter((a) => d.axes.includes(a.k));
-  const total = round1(unit * axes.length);
-  if (!canAfford(s, total)) {
-    toast('warn', '点数不够发散这么多方向', `需要 ${total} 点，当前余额 ${s.wallet?.balance ?? 0} 点`);
-    return;
-  }
-  const ref = refFromItem(s, it);
-  const tpl = jobBody(s, type);
-  const bodies = axes.map((a) => ({
-    ...tpl,
-    refs: ref ? [ref] : [],
-    prompt: `${base.replace(/[。.]+$/, '')}。${a.add}`,
-    name: `发散 · ${a.n}`,
-    divergeAxis: a.n,
-    fromCvsId: it.id,
-    ...(type === 'image' ? { count: 1 } : {}),
+  if (!d) return;
+  const variants = DIVERGE_AXES.filter(({ k }) => d.axes.includes(k)).map(({ n, add }) => ({ title: n, prompt: add }));
+  if (d.instruction.trim()) variants.push({ title: '自定义', prompt: d.instruction.trim() });
+  const targets = canvasItems(s).filter((item) => d.ids.includes(item.id));
+  await submitJobs(targets.flatMap((item) => {
+    if (item.type !== 'image' && item.type !== 'video') return [];
+    const type = item.type;
+    const ref = type === 'video' && item.thumb ? { src: item.thumb, w: 0.6, kind: 'image' as const } : refFromItem(s, item);
+    return variants.map((variant) => ({
+      ...jobBody(s, type),
+      refs: ref ? [ref] : [],
+      prompt: [sourceBase(s, item), variant.prompt].filter(Boolean).join('。').slice(0, 8000),
+      name: `发散 · ${variant.title}`,
+      divergeAxis: variant.title,
+      fromCvsId: item.id,
+      ...(type === 'image' ? { count: 1 } : { firstFrame: true, videoRefMode: undefined }),
+    }));
   }));
-  await submitJobs(bodies, `已沿 ${axes.length} 个方向发散`, `${total} 点 · 产出会落到画板顶部的「最新生成」`);
 }
 
 export async function platformsRun() {
   const s = getState();
   const d = s.platforms;
-  const it = d ? canvasItems(s).find((i) => i.id === d.srcId) : undefined;
-  if (!d || !it || !d.picks.length) return;
-  const base = sourceBase(s, it);
-  if (!base.trim()) {
-    toast('warn', '这个元素没有可用的描述');
-    return;
-  }
-  const p = s.params.image;
-  const unit = singleUnitCost('image', p, modelOf(s, p.model));
+  if (!d || !d.picks.length) return;
   const list = PLATFORMS.filter((pf) => d.picks.includes(pf.k));
-  const total = round1(unit * list.length);
-  if (!canAfford(s, total)) {
-    toast('warn', '点数不够适配这么多平台', `需要 ${total} 点，当前余额 ${s.wallet?.balance ?? 0} 点`);
-    return;
-  }
-  const ref = refFromItem(s, it);
   const tpl = jobBody(s, 'image');
-  const bodies = list.map((pf) => ({
-    ...tpl,
-    refs: ref ? [ref] : [],
-    prompt: `${base.replace(/[。.]+$/, '')}。按 ${pf.ratio} 重新构图：${pf.note}`,
-    name: `适配 · ${pf.n} ${pf.ratio}`,
-    platform: pf.n,
-    ratio: pf.ratio,
-    count: 1,
-    fromCvsId: it.id,
+  const targets = canvasItems(s).filter((item) => d.ids.includes(item.id) && item.type === 'image');
+  await submitJobs(targets.flatMap((item) => {
+    const ref = refFromItem(s, item);
+    return list.map((pf) => ({
+      ...tpl,
+      refs: ref ? [ref] : [],
+      prompt: `${sourceBase(s, item)}。按 ${pf.ratio} 重新构图：${pf.note}`.slice(0, 8000),
+      name: `适配 · ${pf.n} ${pf.ratio}`,
+      platform: pf.n,
+      ratio: pf.ratio,
+      count: 1,
+      fromCvsId: item.id,
+    }));
   }));
-  await submitJobs(bodies, `已按 ${list.length} 个平台比例排队`, `${total} 点 · 每个比例重新构图，产出会落进「最新生成」`);
 }
 
 /* ---------------- Agent ---------------- */
@@ -1513,26 +1497,18 @@ export function agentCopy() {
 
 /* ---------------- 带去做 / 参考 / 存素材库 ---------------- */
 
-/** 参考素材只收图片：视频生成的第一张图片作首帧，图片生成也只接受图片 */
-const isRefImage = (type?: MediaType) => type === 'image';
+const fitsReference = (item: CanvasItem, type: MediaType) => item.kind === 'media' && (type === 'video' ? item.type === 'image' || item.type === 'video' : type === 'image' && item.type === 'image');
 
 /** 选中的素材写进该类型的参考素材，文字一并写进提示词 */
 export function canvasUse(type: MediaType) {
   const s = getState();
-  const sel = canvasSelItems(s);
+  const sel = effectiveSelection(s);
   if (!sel.length) return;
-  const media = sel.filter((i) => i.kind === 'media' && type !== 'audio' && isRefImage(i.type));
-  const skipped = sel.filter((i) => i.kind === 'media' && (type === 'audio' || !isRefImage(i.type))).length;
+  const media = sel.map((item) => fitsReference(item, type) ? refFromItem(s, item) : null).filter((ref) => ref != null);
   const texts = sel.filter((i) => (i.kind === 'text' || i.kind === 'node') && (i.text || '').trim());
   const prevRefs = s.refs[type].length;
+  const count = media.length ? addRefs(type, media, true) : 0;
   setState((st) => {
-    if (media.length) {
-      st.refs[type] = media
-        .slice(0, MAX_REFS)
-        .map((i) => refFromItem(st, i))
-        .filter((x): x is NonNullable<typeof x> => !!x)
-        .map((x) => ({ ...x, w: type === 'image' ? 0.6 : 0.5 }));
-    }
     if (texts.length) {
       const joined = texts.map((i) => (i.text || '').trim()).join('，');
       const cur = (st.prompt[type] || '').trim();
@@ -1547,51 +1523,26 @@ export function canvasUse(type: MediaType) {
   toast(
     'ai',
     '已把画布内容带过来',
-    `${media.length ? `${media.length} 项素材作为参考` : '未选素材'}${texts.length ? ` · ${texts.length} 处文字已写进提示词` : ''}${media.length && prevRefs ? `（替换了原有 ${prevRefs} 项）` : ''}${skipped ? ` · 忽略 ${skipped} 项非图片素材` : ''}`,
+    `${count} 项参考素材${texts.length ? ` · ${texts.length} 处文字已写进提示词` : ''}${count && prevRefs ? ` · 替换了原有 ${prevRefs} 项` : ''}`,
   );
 }
 
-/** 画布元素拖到「参考素材」区：类型要对得上，最多 4 项；元素回到原位（引用不是移动） */
+/** 画布元素拖到「参考素材」区后回到原位。 */
 export function toRefs(ids: string[]) {
   const s = getState();
   const t = s.type;
   const items = ids.map((id) => canvasItems(s).find((i) => i.id === id)).filter((i): i is CanvasItem => !!i);
-  const media = items.filter((i) => i.kind === 'media');
-  if (!media.length) {
-    toast('warn', items.some((i) => i.kind === 'node' || i.kind === 'text') ? '这条不是素材' : '这里没有素材', '先选中一张图片');
-    return false;
-  }
-  const other = media.find((i) => !isRefImage(i.type));
-  if (other) {
-    toast(
-      'warn',
-      other.type === 'video' ? '视频不能当参考图' : other.type ? `这是${TYPES[other.type].name}，不能作为参考图` : '这个素材不能作为参考图',
-      t === 'video' ? '图生视频用第一张图片作首帧，请拖入图片素材' : '参考素材只能是图片',
-    );
-    return false;
-  }
-  const room = MAX_REFS - s.refs[t].length;
-  if (room <= 0) {
-    toast('warn', '参考素材已满 4 项', '先移除一项再加');
-    return false;
-  }
-  let n = 0;
-  setState((st) => {
-    for (const i of media.slice(0, room)) {
-      const ref = refFromItem(st, i);
-      if (!ref || st.refs[t].some((r) => r.src === ref.src)) continue;
-      st.refs[t].push(ref);
-      n += 1;
-    }
-  });
-  if (!n) toast('info', '已经在参考里了', media[0].t);
-  else toast('success', `已加入 ${n} 项参考素材`, '生成时它们会作为参考图影响结果');
-  return true;
+  const refs = items.flatMap((item) => item.kind === 'group' ? groupMembers(s, item.id) : [item])
+    .map((item) => fitsReference(item, t) ? refFromItem(s, item) : null).filter((ref) => ref != null);
+  const count = addRefs(t, refs);
+  if (!count) toast('info', '无法添加参考素材', '检查素材类型、可用位置以及是否重复');
+  else toast('success', `已加入 ${count} 项参考素材`);
+  return count > 0;
 }
 
 export function saveSelToLib() {
   const s = getState();
-  const sel = canvasSelItems(s).filter((i) => i.rid && !savedToLib(s, i.rid));
+  const sel = effectiveSelection(s).filter((i) => i.rid && !savedToLib(s, i.rid));
   setState((st) => void (st.cvsMenu = null));
   if (!sel.length) {
     toast('info', '没有需要保存的内容', '选中的都已经在素材库里了');

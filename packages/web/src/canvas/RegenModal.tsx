@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import type { CreateJobBody, Job } from '@aigc/shared';
+import type { CreateJobBody, Job, JobParams } from '@aigc/shared';
 import { RESOS, VIDEO_RATIOS, RATIOS, VIDEO_RES, round1, singleUnitCost } from '@aigc/shared';
 import { Icon } from '../components/common';
 import { api } from '../lib/api';
@@ -20,21 +20,24 @@ export function RegenModal() {
   const it = d ? canvasItems(s).find((i) => i.id === d.srcId) : undefined;
   const r = it ? resultById(s, it.rid) : undefined;
   const job = r ? jobById(s, r.job) : undefined;
-  const [f, setF] = useState<Job | null>(null);
+  type Form = JobParams & { model: string; prompt: string; negative?: string };
+  const [f, setF] = useState<Form | null>(null);
   const [busy, setBusy] = useState(false);
   useEffect(() => {
-    setF(job ? { ...job } : null);
+    if (!it || (it.type !== 'image' && it.type !== 'video')) return setF(null);
+    const defaults = s.params[it.type];
+    setF(job ? { ...job } : { ...defaults, prompt: s.prompt[it.type] || it.t || '', ratio: r?.ratio || defaults.ratio, count: 1 });
   }, [job?.id, d?.srcId]);
-  if (!d || !it || !job || !f) return null;
-  const type = job.type;
+  if (!d || !it || !it.src || !f || (it.type !== 'image' && it.type !== 'video')) return null;
+  const type = it.type;
   const close = () => setState((st) => void (st.regen = null));
-  const set = (patch: Partial<Job>) => setF({ ...f, ...patch });
+  const set = (patch: Partial<Form>) => setF({ ...f, ...patch });
   const models = modelsFor(s, type);
   const model = modelOf(s, f.model);
   const count = type === 'image' ? f.count || 1 : 1;
   const unit = singleUnitCost(type, f, model);
   const total = round1(unit * count);
-  const changed = (['prompt', 'model', 'ratio', 'res', 'count', 'dur', 'vres', 'negative'] as const).filter((k) => (f[k] ?? '') !== (job[k] ?? ''));
+  const changed = job ? (['prompt', 'model', 'ratio', 'res', 'count', 'dur', 'vres', 'negative'] as const).filter((k) => (f[k] ?? '') !== (job[k] ?? '')) : [];
 
   const run = async () => {
     if (!f.prompt.trim()) return toast('warn', '提示词为空');
@@ -48,11 +51,11 @@ export function RegenModal() {
         model: f.model,
         prompt: f.prompt.trim(),
         negative: f.negative || undefined,
-        refs: job.refs || [],
+        refs: type === 'image' ? [{ src: it.src!, w: 0.75, kind: 'image', from: 'canvas', rid: it.rid, t: it.t }] : job?.refs || [],
         ratio: f.ratio,
         ...(type === 'image' ? { count: f.count || 1, res: f.res, seed: f.seed || undefined, format: f.format, refWeight: f.refWeight } : {}),
-        ...(type === 'video' ? { dur: f.dur, cam: f.cam, loop: f.loop, firstFrame: f.firstFrame, vres: f.vres } : {}),
-        name: `改参数 · ${changed.length ? changed.map((k) => ({ prompt: '提示词', model: '模型', ratio: '比例', res: '分辨率', count: '数量', dur: '时长', vres: '清晰度', negative: '负面词' })[k]).join('/') : '原样'}`,
+        ...(type === 'video' ? { dur: f.dur, cam: f.cam, loop: f.loop, firstFrame: f.firstFrame, videoRefMode: f.videoRefMode, vres: f.vres } : {}),
+        name: `改参数 · ${changed.length ? changed.map((k) => ({ prompt: '提示词', model: '模型', ratio: '比例', res: '分辨率', count: '数量', dur: '时长', vres: '清晰度', negative: '负面词' })[k]).join('/') : it.t || '当前素材'}`.slice(0, 80),
         fromCvsId: it.id,
       };
       await api.post<{ jobs: Job[] }>('/api/jobs', { jobs: [body] });
@@ -71,7 +74,7 @@ export function RegenModal() {
         <div className="modal-head">
           <Icon name="refresh" />
           <b>改参数再生成</b>
-          <span className="tiny dim">「{it.t || '素材'}」当初的任务：{job.name}</span>
+          <span className="tiny dim">{type === 'image' ? `参考图 · ${it.t || '当前选中图片'}` : job?.name || it.t}</span>
           <span className="grow" />
           <button className="icon-btn" onClick={close} disabled={busy}>
             <Icon name="x" />
@@ -142,7 +145,7 @@ export function RegenModal() {
               </>
             )}
           </div>
-          {job.refs?.length > 0 && <div className="tiny dim">沿用原来的 {job.refs.length} 张参考图。</div>}
+          {type === 'image' && <div className="tiny dim">本次使用当前选中的图片作为参考。</div>}
         </div>
         <div className="modal-foot">
           <span className="tiny dim">{changed.length ? `改了 ${changed.length} 项` : '还没有改动（也可以原样再来一次）'} · 约 {total} 点</span>

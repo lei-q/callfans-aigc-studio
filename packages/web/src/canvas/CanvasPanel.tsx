@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import type { CanvasItem, CanvasView } from '@aigc/shared';
-import { DIVERGE_AXES, PEN_COLORS, PLATFORMS, TYPES, TYPE_KEYS, clamp, paramsBrief, pointsOf, pointsText, round1, singleUnitCost, timeLabel } from '@aigc/shared';
+import { DIVERGE_AXES, MAX_JOB_BATCH, PEN_COLORS, PLATFORMS, TYPES, TYPE_KEYS, clamp, paramsBrief, pointsOf, pointsText, round1, singleUnitCost, timeLabel } from '@aigc/shared';
 import { Icon } from '../components/common';
 import { getState, setState, useStore } from '../store';
 import { copyPromptOf, openResult, reuseParams } from '../store/actions';
@@ -8,18 +8,14 @@ import { redo, undo } from '../store/data';
 import { boardOf, canvasItems, jobById, modelOf, resultById, savedToLib } from '../store/selectors';
 import { thumbOf } from '../lib/util';
 import { CanvasEl } from './CanvasEl';
-import { CVS_K_MAX, CVS_K_MIN, CVS_W_MAX, CVS_W_MIN, cvsCenter, cvsItemH, cvsItemW, gridStyle, inGroup, linkMid, linkPath, toWorld } from './geometry';
-import { menuItems, uploadFromMenu } from './menu';
+import { CVS_K_MAX, CVS_K_MIN, cvsCenter, cvsItemH, cvsItemW, gridStyle, linkMid, linkPath, resizeFromCorner, toWorld } from './geometry';
+import { menuItems } from './menu';
 import * as op from './ops';
-
-const IS_MAC = typeof navigator !== 'undefined' && /Mac|iPhone|iPad/i.test(navigator.platform || navigator.userAgent);
-/** 框选的修饰键：Windows 是 Alt，Mac 是 Command（Option 也认，两边肌肉记忆通用） */
-const isMarqueeKey = (e: MouseEvent) => e.altKey || (IS_MAC && e.metaKey);
 
 type Act =
   | { mode: 'pan'; sx: number; sy: number; ox: number; oy: number; moved: boolean }
   | { mode: 'move'; sx: number; sy: number; k: number; origin: Record<string, { x: number; y: number }>; moved: boolean; ex?: number; ey?: number; collapseTo?: string }
-  | { mode: 'resize'; id: string; sx: number; sy: number; w0: number; k: number; moved: boolean }
+  | { mode: 'resize'; item: CanvasItem; corner: string; sx: number; sy: number; k: number; moved: boolean }
   | { mode: 'marquee'; sx: number; sy: number; ox: number; oy: number; additive: boolean; base: string[]; moved: boolean; ex?: number; ey?: number }
   | { mode: 'draw'; sx: number; sy: number; pts: [number, number][]; moved: boolean };
 
@@ -162,7 +158,7 @@ function OpenCanvas() {
       if (s.cvsMenu || s.cvsPop || s.linkLabelEdit) setState((st) => void ((st.cvsMenu = null), (st.cvsPop = null), (st.linkLabelEdit = null)));
       if (e.button === 2) return;
       /* 画笔与空格平移是「模式」，优先于一切元素操作 */
-      if (s.cvsPen.on && e.button === 0) {
+      if (s.cvsPen.on && !s.cvsSpace && e.button === 0) {
         e.preventDefault();
         const rect = vp.getBoundingClientRect();
         const p = toWorld(op.currentView(), rect, e.clientX, e.clientY);
@@ -188,7 +184,8 @@ function OpenCanvas() {
         if (!g) return;
         e.preventDefault();
         const origin: Record<string, { x: number; y: number }> = {};
-        [g, ...canvasItems(s).filter((x) => x.kind !== 'group' && inGroup(x, g))].forEach((x) => (origin[x.id] = { x: x.x, y: x.y }));
+        [g, ...op.groupMembers(s, g.id)].forEach((x) => (origin[x.id] = { x: x.x, y: x.y }));
+        setState((st) => { st.canvasSel = [g.id]; st.linkSel = null; });
         actRef.current = { mode: 'move', sx: e.clientX, sy: e.clientY, k: v.k, origin, moved: false };
         document.body.classList.add('cvs-acting');
         return;
@@ -212,14 +209,18 @@ function OpenCanvas() {
         return;
       }
 
-      /* 右下角手柄：改元素尺寸 */
+      /* 图片四角均可调整尺寸，保留对角的位置。 */
       const grip = t.closest<HTMLElement>('[data-grip]');
       if (grip) {
         const it = canvasItems(s).find((x) => x.id === grip.dataset.grip);
         if (!it) return;
         e.preventDefault();
         e.stopPropagation();
-        actRef.current = { mode: 'resize', id: it.id, sx: e.clientX, sy: e.clientY, w0: cvsItemW(it), k: v.k, moved: false };
+        if (!s.canvasSel.includes(it.id)) {
+          setState((st) => { st.canvasSel = [it.id]; st.linkSel = null; });
+          op.agentResync();
+        }
+        actRef.current = { mode: 'resize', item: it, corner: grip.dataset.corner || 'se', sx: e.clientX, sy: e.clientY, k: v.k, moved: false };
         document.body.classList.add('cvs-acting');
         return;
       }
@@ -254,14 +255,9 @@ function OpenCanvas() {
         return;
       }
 
-      /* 空白处：默认拖动画布；按住 Alt（Windows）/ Command（Mac）再拖才是框选 */
+      /* 空白处直接拖动框选。 */
       e.preventDefault();
       if (document.activeElement instanceof HTMLElement) document.activeElement.blur();
-      if (!isMarqueeKey(e)) {
-        actRef.current = { mode: 'pan', sx: e.clientX, sy: e.clientY, ox: v.x, oy: v.y, moved: false };
-        document.body.classList.add('cvs-acting', 'cvs-panning');
-        return;
-      }
       const rect = vp.getBoundingClientRect();
       actRef.current = {
         mode: 'marquee',
@@ -308,9 +304,9 @@ function OpenCanvas() {
         return;
       }
       if (a.mode === 'resize') {
-        const n = worldRef.current?.querySelector<HTMLElement>(`.cvs-el[data-id="${a.id}"]`);
-        const d = Math.abs(dx) > Math.abs(dy) ? dx : dy;
-        if (n) n.style.width = `${Math.round(clamp(a.w0 + d / a.k, CVS_W_MIN, CVS_W_MAX))}px`;
+        const n = worldRef.current?.querySelector<HTMLElement>(`.cvs-el[data-id="${a.item.id}"]`);
+        const size = resizeFromCorner(a.item, a.corner, dx / a.k, dy / a.k);
+        if (n) Object.assign(n.style, { width: `${size.w}px`, left: `${size.x}px`, top: `${size.y}px` });
         syncLinksLive();
         return;
       }
@@ -371,8 +367,7 @@ function OpenCanvas() {
         return;
       }
       if (a.mode === 'resize') {
-        const n = worldRef.current?.querySelector<HTMLElement>(`.cvs-el[data-id="${a.id}"]`);
-        if (a.moved && n) op.resizeItem(a.id, parseFloat(n.style.width));
+        if (a.moved) op.resizeItem(a.item.id, resizeFromCorner(a.item, a.corner, (e.clientX - a.sx) / a.k, (e.clientY - a.sy) / a.k));
         return;
       }
       if (a.mode === 'marquee') {
@@ -380,7 +375,7 @@ function OpenCanvas() {
         if (raf) cancelAnimationFrame(raf);
         raf = 0;
         if (!a.moved) {
-          if (!a.additive && getState().canvasSel.length) setState((st) => void (st.canvasSel = []));
+          if (!a.additive) setState((st) => { st.canvasSel = []; st.linkSel = null; });
           op.agentResync();
           return;
         }
@@ -431,7 +426,7 @@ function OpenCanvas() {
       const my = e.clientY - rect.top;
       /* 触控板捏合（ctrlKey）步子小一点；普通滚轮一格 12% */
       const factor = e.ctrlKey ? Math.exp(-e.deltaY / 100) : e.deltaY < 0 ? 1.12 : 1 / 1.12;
-      const k2 = Math.round(clamp(v.k * factor, CVS_K_MIN, CVS_K_MAX) * 100) / 100;
+      const k2 = clamp(v.k * factor, Math.min(v.k, CVS_K_MIN), CVS_K_MAX);
       if (k2 === v.k) return;
       op.live.view = { x: mx - ((mx - v.x) / v.k) * k2, y: my - ((my - v.y) / v.k) * k2, k: k2 };
       applyView(op.live.view);
@@ -517,7 +512,7 @@ function OpenCanvas() {
   };
 
   const v = board.view;
-  const groupCount = (g: CanvasItem) => items.filter((x) => x.kind !== 'group' && inGroup(x, g)).length;
+  const groupCount = (g: CanvasItem) => op.groupMembers(getState(), g.id).length;
   const sorted = items.map((it, idx) => ({ it, idx })).sort((a, b) => (a.it.z ?? 100 + a.idx) - (b.it.z ?? 100 + b.idx));
   const center = (id: string) => {
     const it = items.find((x) => x.id === id);
@@ -541,9 +536,6 @@ function OpenCanvas() {
         </button>
         <button className="icon-btn" title="重做（Ctrl+Shift+Z）" disabled={!futN} onClick={redo}>
           <Icon name="redo" />
-        </button>
-        <button className="icon-btn" title="从电脑选文件" onClick={() => void uploadFromMenu()}>
-          <Icon name="upload" />
         </button>
         <button className={`icon-btn ${pen.on ? 'on' : ''}`} title="手绘标注（B）" onClick={op.togglePen}>
           <Icon name="pen" />
@@ -907,7 +899,8 @@ function CanvasMenu() {
 
 function CanvasFoot({ zoomRef }: { zoomRef: React.RefObject<HTMLSpanElement | null> }) {
   const s = useStore();
-  const sel = canvasItems(s).filter((i) => s.canvasSel.includes(i.id));
+  const group = s.canvasSel.length === 1 ? canvasItems(s).find((item) => item.id === s.canvasSel[0] && item.kind === 'group') : undefined;
+  const sel = op.effectiveSelection(s);
   const k = boardOf(s).view.k;
   const shown = Math.round((op.live.ws === s.ws && op.live.view ? op.live.view.k : k) * 100);
   /* 百分比平时由 applyView 直接写 DOM（拖动缩放不触发重渲染）；这里负责挂载和常规重渲染后对齐。
@@ -928,12 +921,12 @@ function CanvasFoot({ zoomRef }: { zoomRef: React.RefObject<HTMLSpanElement | nu
     if (n && n.textContent !== `${shown}%`) n.textContent = `${shown}%`;
   }, [shown, zoomRef]);
   const zoom = <span className="cvs-zoom num" ref={attachZoom} />;
-  if (!sel.length) {
+  if (!s.canvasSel.length) {
     return (
       <div className="cvs-foot">
         <span className="cvs-foot-hint">
           <Icon name="target" />
-          从素材库拖进来 · 拖空白移动画布 · {IS_MAC ? '⌘' : 'Alt'}+拖框选 · 滚轮缩放 · 右键更多
+          拖空白处框选 · 空格拖动画布 · Delete 删除 · 滚轮缩放
         </span>
         <span className="grow" />
         {zoom}
@@ -941,11 +934,12 @@ function CanvasFoot({ zoomRef }: { zoomRef: React.RefObject<HTMLSpanElement | nu
     );
   }
   const hasMedia = sel.some((i) => i.kind === 'media');
+  const editable = sel.filter((item) => item.kind === 'media' && (item.type === 'image' || item.type === 'video') && item.src);
   const unsaved = sel.filter((i) => i.rid && !savedToLib(s, i.rid)).length;
   return (
     <div className="cvs-foot on">
       <span className="cvs-foot-count">
-        已选 <b className="num">{sel.length}</b> 项
+        {group ? '组内' : '已选'} <b className="num">{sel.length}</b> 项
       </span>
       {zoom}
       <button className="btn sm ghost cvs-clear" onClick={op.clearSel}>
@@ -953,6 +947,10 @@ function CanvasFoot({ zoomRef }: { zoomRef: React.RefObject<HTMLSpanElement | nu
         取消选择
       </button>
       <div className="cvs-use-row">
+        {group && <>
+          <button className="btn sm soft" disabled={!sel.length} onClick={() => op.selectGroupMembers(group.id)}>选中组内素材</button>
+          <button className="btn sm ghost" onClick={() => op.removeItem(group.id)}>解散分组</button>
+        </>}
         {(hasMedia || sel.some((i) => i.kind === 'text' || i.kind === 'node')) &&
           TYPE_KEYS.map((t) => (
             <button key={t} className="btn sm soft" onClick={() => op.canvasUse(t)}>
@@ -969,14 +967,14 @@ function CanvasFoot({ zoomRef }: { zoomRef: React.RefObject<HTMLSpanElement | nu
             </button>
           </>
         )}
-        {sel.length === 1 && sel[0].kind === 'media' && (
+        {editable.length > 0 && (
           <>
             <span className="cvs-use-sep" />
             <button className="btn sm ai" onClick={op.divergeOpen}>
               <Icon name="sparkles" />
-              发散
+              {editable.length > 1 ? '批量发散' : '发散'}
             </button>
-            {sel[0].type === 'image' && (
+            {editable.some((item) => item.type === 'image') && (
               <button className="btn sm ghost" onClick={op.platformsOpen}>
                 <Icon name="crop" />
                 适配平台
@@ -984,6 +982,7 @@ function CanvasFoot({ zoomRef }: { zoomRef: React.RefObject<HTMLSpanElement | nu
             )}
           </>
         )}
+        {group && sel.some((item) => item.src?.startsWith('/files/')) && <button className="btn sm ghost" onClick={() => void op.downloadSel()}>下载组内素材</button>}
       </div>
     </div>
   );
@@ -995,12 +994,14 @@ function DivergePanel() {
   const s = useStore();
   const d = s.diverge;
   if (!d) return null;
-  const it = canvasItems(s).find((i) => i.id === d.srcId);
-  if (!it || !it.type) return null;
-  const p = s.params[it.type];
-  const unit = singleUnitCost(it.type, p, modelOf(s, p.model));
-  const picked = d.axes.length;
-  const base = op.sourceBase(s, it);
+  const targets = canvasItems(s).filter((item) => d.ids.includes(item.id) && item.type);
+  if (!targets.length) return null;
+  const picked = d.axes.length + Number(!!d.instruction.trim());
+  const count = picked * targets.length;
+  const total = picked * targets.reduce((sum, item) => {
+    const params = s.params[item.type!];
+    return sum + singleUnitCost(item.type!, params, modelOf(s, params.model));
+  }, 0);
   return (
     <div className="diverge-panel">
       <div className="diverge-head">
@@ -1008,8 +1009,8 @@ function DivergePanel() {
           <Icon name="sparkles" />
         </span>
         <div className="diverge-title">
-          <b>发散</b>
-          <span>从「{it.t}」沿不同方向各试一个</span>
+          <b>{targets.length > 1 ? '批量发散' : '发散'}</b>
+          <span>{targets.length} 项素材</span>
         </div>
         <span className="grow" />
         <button className="icon-btn" onClick={() => setState((st) => void (st.diverge = null))}>
@@ -1017,17 +1018,11 @@ function DivergePanel() {
         </button>
       </div>
       <div className="diverge-body">
-        <div className="diverge-base">
-          <Icon name="pen" />
-          <span>
-            {base.slice(0, 70)}
-            {base.length > 70 ? '…' : ''}
-          </span>
-        </div>
         <div className="diverge-axes">
           {DIVERGE_AXES.map((a) => (
             <button
               key={a.k}
+              aria-pressed={d.axes.includes(a.k)}
               className={`diverge-axis ${d.axes.includes(a.k) ? 'on' : ''}`}
               onClick={() =>
                 setState((st) => {
@@ -1045,18 +1040,17 @@ function DivergePanel() {
             </button>
           ))}
         </div>
-        <div className="diverge-note">
-          <Icon name="alert" />
-          <span>发散出来的是不同方向，不是同一张图的多次采样——要精度用「变体」，要可能性用发散。</span>
-        </div>
+        <input className="form-input" value={d.instruction} placeholder="自定义方向，例如改成俯拍或水彩画风" aria-label="自定义发散方向" maxLength={2000} onChange={(event) => setState((st) => {
+          if (st.diverge) st.diverge.instruction = event.target.value;
+        })} />
       </div>
       <div className="diverge-foot">
-        <span className="diverge-cost">{picked ? `${picked} 个方向 · ${unit > 0 ? `约 ${round1(unit * picked)} 点` : '按实际用量'}` : '先选方向'}</span>
+        <span className="diverge-cost">{count > MAX_JOB_BATCH ? `${count} 项超过单次 ${MAX_JOB_BATCH} 项上限` : count ? `${count} 项任务 · ${total > 0 ? `约 ${round1(total)} 点` : '按实际用量'}` : '先选择或填写方向'}</span>
         <span className="grow" />
         <button className="btn sm ghost" onClick={() => setState((st) => void (st.diverge = null))}>
           取消
         </button>
-        <button className={`btn sm primary ${picked ? '' : 'disabled'}`} disabled={!picked} onClick={() => void op.divergeRun()}>
+        <button className="btn sm primary" disabled={!count || count > MAX_JOB_BATCH} onClick={() => void op.divergeRun()}>
           <Icon name="wand" />
           开始发散
         </button>
@@ -1069,12 +1063,11 @@ function PlatformPanel() {
   const s = useStore();
   const d = s.platforms;
   if (!d) return null;
-  const it = canvasItems(s).find((i) => i.id === d.srcId);
-  if (!it) return null;
+  const targets = canvasItems(s).filter((item) => d.ids.includes(item.id));
+  if (!targets.length) return null;
   const p = s.params.image;
   const unit = singleUnitCost('image', p, modelOf(s, p.model));
-  const picked = d.picks.length;
-  const base = op.sourceBase(s, it);
+  const count = d.picks.length * targets.length;
   return (
     <div className="diverge-panel">
       <div className="diverge-head">
@@ -1083,7 +1076,7 @@ function PlatformPanel() {
         </span>
         <div className="diverge-title">
           <b>适配多平台</b>
-          <span>从「{it.t}」按各平台比例各出一版</span>
+          <span>{targets.length} 张图片</span>
         </div>
         <span className="grow" />
         <button className="icon-btn" onClick={() => setState((st) => void (st.platforms = null))}>
@@ -1091,20 +1084,19 @@ function PlatformPanel() {
         </button>
       </div>
       <div className="diverge-body">
-        <div className="diverge-base">
-          <Icon name="pen" />
-          <span>
-            {base.slice(0, 70)}
-            {base.length > 70 ? '…' : ''}
-          </span>
-        </div>
         <div className="diverge-axes">
           {PLATFORMS.map((pf) => (
             <button
               key={pf.k}
               className={`diverge-axis ${d.picks.includes(pf.k) ? 'on' : ''}`}
               onClick={() =>
-                setState((st) => void (st.platforms && (st.platforms.picks = st.platforms.picks.includes(pf.k) ? st.platforms.picks.filter((x) => x !== pf.k) : [...st.platforms.picks, pf.k])))
+                setState((st) => {
+                  if (!st.platforms) return;
+                  const picks = st.platforms.picks;
+                  const next = picks.includes(pf.k) ? picks.filter((key) => key !== pf.k) : [...picks, pf.k];
+                  st.platforms.picks = next;
+                  st.platformPicks = next;
+                })
               }
             >
               <span className="da-check">{d.picks.includes(pf.k) && <Icon name="check" />}</span>
@@ -1124,12 +1116,12 @@ function PlatformPanel() {
         </div>
       </div>
       <div className="diverge-foot">
-        <span className="diverge-cost">{picked ? `${picked} 个平台 · ${unit > 0 ? `约 ${round1(unit * picked)} 点` : '按实际用量'}` : '先选平台'}</span>
+        <span className="diverge-cost">{count > MAX_JOB_BATCH ? `${count} 项超过单次 ${MAX_JOB_BATCH} 项上限` : count ? `${count} 项任务 · ${unit > 0 ? `约 ${round1(unit * count)} 点` : '按实际用量'}` : '先选平台'}</span>
         <span className="grow" />
         <button className="btn sm ghost" onClick={() => setState((st) => void (st.platforms = null))}>
           取消
         </button>
-        <button className={`btn sm primary ${picked ? '' : 'disabled'}`} disabled={!picked} onClick={() => void op.platformsRun()}>
+        <button className="btn sm primary" disabled={!count || count > MAX_JOB_BATCH} onClick={() => void op.platformsRun()}>
           <Icon name="wand" />
           开始适配
         </button>

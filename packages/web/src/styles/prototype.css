@@ -473,7 +473,10 @@ a { color: inherit; text-decoration: none; }
   position: relative; width: 62px; height: 62px; border-radius: 10px; overflow: hidden;
   border: 1px solid var(--border); background: var(--surface-2); cursor: pointer;
 }
-.ref-thumb img { width: 100%; height: 100%; object-fit: cover; display: block; }
+.ref-thumb img, .ref-thumb video { width: 100%; height: 100%; object-fit: cover; display: block; }
+.ref-thumb[draggable='true'] { cursor: grab; }
+.ref-thumb.ref-reorder-over { outline: 2px solid var(--primary); }
+.ref-modes { margin: 0 0 8px; }
 .ref-thumb .rf-weight {
   position: absolute; left: 3px; bottom: 3px; height: 15px; padding: 0 5px; border-radius: 999px;
   background: rgba(23,26,35,.72); color: #fff; font-size: 9.5px; font-weight: 700; display: grid; place-items: center;
@@ -1270,7 +1273,7 @@ body.cvs-dragging .cvs-inbox-card { cursor: grabbing; }
 
 /* ---------- 28. 画布：缩放把手 / 整理 / 专注 ---------- */
 .cvs-grip {
-  position: absolute; right: 0; bottom: 0; width: 18px; height: 18px;
+  position: absolute; width: 18px; height: 18px;
   cursor: nwse-resize; opacity: 0; transition: opacity .16s; z-index: 4;
 }
 .cvs-el:hover .cvs-grip, .cvs-el.sel .cvs-grip { opacity: 1; }
@@ -1279,6 +1282,13 @@ body.cvs-dragging .cvs-inbox-card { cursor: grabbing; }
   border-right: 2px solid var(--primary); border-bottom: 2px solid var(--primary);
   border-radius: 0 0 3px 0;
 }
+.cvs-grip.se { right: 0; bottom: 0; }
+.cvs-grip.sw { left: 0; bottom: 0; cursor: nesw-resize; }
+.cvs-grip.nw { left: 0; top: 0; }
+.cvs-grip.ne { right: 0; top: 0; cursor: nesw-resize; }
+.cvs-grip.sw::after { right: auto; left: 3px; transform: rotate(90deg); }
+.cvs-grip.nw::after { right: auto; bottom: auto; left: 3px; top: 3px; transform: rotate(180deg); }
+.cvs-grip.ne::after { bottom: auto; top: 3px; transform: rotate(270deg); }
 
 .cvs-viewport.drop-file::after { content: '松手放进画布（本地图片不会上传）'; }
 

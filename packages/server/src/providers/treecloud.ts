@@ -1,6 +1,6 @@
 import crypto from 'node:crypto';
 import type { AudioUse, Channel, Job, MediaType, ModelInfo } from '@aigc/shared';
-import { estSeconds, maxResFromSizes, pickImageSize, resoOf, VOICES } from '@aigc/shared';
+import { estSeconds, imagePrompt, maxResFromSizes, pickImageSize, planVideoRefs, resoOf, SINGLE_IMAGE_DIRECTION, VOICES } from '@aigc/shared';
 import { abortError, sleep } from './sleep';
 import { ProviderError, type ChatMessage, type Provider, type ProviderOutput, type RunContext } from './types';
 
@@ -279,8 +279,10 @@ export class TreeCloudProvider implements Provider {
     const maxRefs = model.maxInputImages ?? 4;
     const images = maxRefs > 0 ? await this.refsAsDataUrls(job, maxRefs, ctx) : [];
     const size = pickImageSize(job.ratio, job.res, model.imageSizes);
-    let prompt = job.prompt.trim();
+    const description = imagePrompt(job.prompt);
+    let prompt = description.prompt;
     if (!size && job.ratio) prompt += `。画幅 ${job.ratio}`;
+    if (!description.collage) prompt += `。${SINGLE_IMAGE_DIRECTION}`;
     if (job.negative?.trim()) prompt += `。避免出现：${job.negative.trim()}`;
 
     const want = Math.max(1, job.count || 1);
@@ -302,8 +304,9 @@ export class TreeCloudProvider implements Provider {
         const reqId = res.headers.get('x-request-id') || undefined;
         if (reqId) ctx.setUpstream('', reqId);
         const data = ((await res.json()) as { data?: { b64_json?: string; url?: string; media_type?: string }[] }).data || [];
-        if (!data.length) break;
+        const before = outputs.length;
         for (const d of data) {
+          if (outputs.length - before >= n) break;
           let buf: Buffer;
           let mime = d.media_type;
           if (d.b64_json) buf = Buffer.from(d.b64_json, 'base64');
@@ -316,8 +319,14 @@ export class TreeCloudProvider implements Provider {
           outputs.push({ src: saved.src, thumb: saved.src, mime: saved.mime, seed: randomSeed() });
         }
         /* 上游返回得比要的少：按实际数量交付，不重复提交 */
-        if (data.length < n) break;
+        if (outputs.length - before < n) {
+          ctx.note?.(`单次请求 ${n} 张，上游返回 ${outputs.length - before} 张可用图片`);
+          break;
+        }
       }
+    } catch (error) {
+      if (!outputs.length || ctx.signal.aborted) throw error;
+      ctx.note?.(`后续图片生成或保存失败：${(error as Error).message}`);
     } finally {
       stop();
     }
@@ -326,20 +335,29 @@ export class TreeCloudProvider implements Provider {
   }
 
   private async runVideo(job: Job, model: ModelInfo, ctx: RunContext): Promise<ProviderOutput[]> {
-    const images = await this.refsAsDataUrls(job, 2, ctx);
     let text = job.prompt.trim();
-    if (job.cam && job.cam !== '固定') text += `，运镜：${job.cam}`;
-    else if (job.cam === '固定') text += '，固定机位';
+    const camera = job.cam?.trim();
+    if (camera) text += camera === '固定' ? '，固定机位' : `，运镜：${camera}`;
     if (job.loop) text += '，首尾可无缝循环';
     if (job.negative?.trim()) text += `。避免：${job.negative.trim()}`;
     const content: Record<string, unknown>[] = [{ type: 'text', text }];
-    images.forEach((url, i) => {
-      content.push({
-        type: 'image_url',
-        image_url: { url },
-        role: i === 0 && job.firstFrame !== false ? 'first_frame' : 'reference_image',
-      });
-    });
+    const plan = planVideoRefs(job.refs, job, model);
+    if (plan.error) throw new ProviderError('E-PRM-04', plan.error, '调整模型或参考素材后再试');
+    if (plan.profile.family === 'wan' && plan.items.length > 1) {
+      throw new ProviderError('E-CAP-01', '此直连接口不提供 Wan 多素材协议', '请切换到平台的 Wan 模型，或使用支持 Ark 协议的 Seedance 模型');
+    }
+    for (const { ref, role } of plan.items) {
+      if (role === 'reference_video') {
+        if (!/^(https:\/\/|asset:\/\/)/i.test(ref.src)) {
+          throw new ProviderError('E-PRM-04', '直连视频参考需要上游可访问的 HTTPS 链接或素材 ID', '可从已导入的在线视频选择参考素材');
+        }
+        content.push({ type: 'video_url', video_url: { url: ref.src }, role });
+      } else {
+        const image = await ctx.resolveRef(ref.src);
+        if (!image?.mime.startsWith('image/')) throw new ProviderError('E-PRM-04', '参考图片读取失败', '重新添加参考图片后再试');
+        content.push({ type: 'image_url', image_url: { url: image.dataUrl }, role });
+      }
+    }
     const body: Record<string, unknown> = {
       model: model.upstream,
       content,

@@ -1,5 +1,5 @@
-import type { Channel, GatewayJob, GatewayModel, Job, ModelInfo } from '@aigc/shared';
-import { CLOUD_ERROR, estSeconds } from '@aigc/shared';
+import type { Channel, GatewayJob, GatewayModel, GatewayRef, Job, ModelInfo } from '@aigc/shared';
+import { CLOUD_ERROR, estSeconds, imagePrompt, planVideoRefs, SINGLE_IMAGE_DIRECTION } from '@aigc/shared';
 import type { CloudSession } from '../cloud/session';
 import { CloudError } from '../cloud/client';
 import { abortError, sleep } from './sleep';
@@ -79,11 +79,19 @@ export class CloudProvider implements Provider {
   }
 
   async run(job: Job, model: ModelInfo, ctx: RunContext): Promise<ProviderOutput[]> {
-    const refs: { dataUrl: string; weight?: number }[] = [];
-    for (const r of job.refs) {
-      const d = await ctx.resolveRef(r.src);
-      if (d && d.mime.startsWith('image/')) refs.push({ dataUrl: d.dataUrl, weight: r.w });
+    const plan = job.type === 'video' ? planVideoRefs(job.refs, job, model) : undefined;
+    if (plan?.error) throw new ProviderError('E-PRM-04', plan.error, '调整参考素材后再试');
+    const inputs = plan?.items ?? job.refs.map((ref) => ({ ref, role: undefined }));
+    const refs: GatewayRef[] = [];
+    for (const { ref, role } of inputs) {
+      const data = await ctx.resolveRef(ref.src);
+      if (!data?.mime.startsWith(role === 'reference_video' ? 'video/' : 'image/')) {
+        throw new ProviderError('E-PRM-04', '参考素材无法读取', '重新添加素材后再试');
+      }
+      refs.push({ dataUrl: data.dataUrl, weight: ref.w, role });
     }
+    const description = job.type === 'image' ? imagePrompt(job.prompt) : undefined;
+    const prompt = description ? [description.prompt, description.collage ? '' : SINGLE_IMAGE_DIRECTION].filter(Boolean).join('。') : job.prompt;
     ctx.progress(4, '提交到云端…');
     let gj: GatewayJob;
     try {
@@ -91,7 +99,7 @@ export class CloudProvider implements Provider {
         json: {
           type: job.type,
           model: model.id.replace(/^cloud:/, ''),
-          prompt: job.prompt,
+          prompt,
           negative: job.negative,
           ratio: job.ratio,
           count: job.count,
@@ -136,7 +144,7 @@ export class CloudProvider implements Provider {
       let gj: GatewayJob;
       try {
         gj = await this.client().request<GatewayJob>(`/gateway/jobs/${encodeURIComponent(id)}`, { signal: ctx.signal, timeoutMs: 20_000 });
-      } catch (e) {
+      } catch {
         if (ctx.signal.aborted) throw abortError();
         /* 轮询瞬断：任务还在云端跑，等一会儿再查 */
         await sleep(this.pollMs, ctx.signal).catch(() => {

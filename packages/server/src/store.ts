@@ -252,7 +252,9 @@ export class Store {
   }
 
   saveBoard(ws: string, board: Board) {
-    this.boards.put({ id: ws, ...board });
+    const saved = { ...board, revision: (this.boards.get(ws)?.revision ?? 0) + 1 };
+    this.boards.put({ id: ws, ...saved });
+    return saved;
   }
 
   flush() {

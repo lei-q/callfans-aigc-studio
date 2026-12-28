@@ -22,16 +22,20 @@ import type {
   UploadReply,
 } from '@aigc/shared';
 import {
+  CAMS,
   EDIT_DEF,
   MAX_REFS,
+  MAX_VIDEO_JOB_REFS,
   POST_PLATFORMS,
   TYPES,
   VIDEO_DUR_DEF,
   VIDEO_DUR_MIN,
+  VIDEO_REF_FILE_LIMIT,
   affordable,
   agentParamText,
   paramsBrief,
   pickVideoResolution,
+  planVideoRefs,
   resoOf,
   unitPrice,
   uid,
@@ -242,9 +246,82 @@ export function cycleRef(i: number) {
 }
 export const removeRef = (i: number) => setState((s) => void s.refs[s.type].splice(i, 1));
 
-/** 结果 → 参考素材：图像用原件，视频音频用封面 */
+export function moveRef(from: number, to: number) {
+  setState((s) => {
+    const refs = s.refs[s.type];
+    if (from === to || from < 0 || to < 0 || from >= refs.length || to >= refs.length) return;
+    const [ref] = refs.splice(from, 1);
+    refs.splice(to, 0, ref);
+  });
+}
+
+export function moveLibraryItem(from: string, target: string) {
+  if (from === target) return;
+  const order = libResults(getState()).map((result) => result.id);
+  const at = order.indexOf(from);
+  const to = order.indexOf(target);
+  if (at < 0 || to < 0) return;
+  order.splice(at, 1);
+  order.splice(to, 0, from);
+  setState((s) => { s.libraryOrder = order; });
+}
+
+export const refLimit = (type: MediaType) => type === 'video' ? MAX_VIDEO_JOB_REFS : MAX_REFS;
+
+export function addRefs(type: MediaType, additions: RefInput[], replace = false) {
+  if (type === 'audio') return 0;
+  let count = 0;
+  setState((s) => {
+    const list = replace ? [] : s.refs[type];
+    for (const ref of additions) {
+      if (list.length >= refLimit(type)) break;
+      if (type === 'image' && ref.kind === 'video') continue;
+      if (list.some((item) => item.src === ref.src || (ref.rid && ref.rid === item.rid))) continue;
+      list.push(ref);
+      count += 1;
+    }
+    if (replace) s.refs[type] = list;
+    if (count && type === 'video') {
+      const params = s.params.video;
+      const profile = planVideoRefs(list, params, modelOf(s, params.model)).profile;
+      if (list.some((ref) => ref.kind === 'video') || (profile.images && list.length > profile.frames)) {
+        params.videoRefMode = 'reference';
+      }
+      params.firstFrame = true;
+    }
+  });
+  return count;
+}
+
+export async function uploadRefs(files: File[], type = getState().type) {
+  if (type === 'audio' || !files.length) return;
+  const room = Math.max(0, refLimit(type) - getState().refs[type].length);
+  const supported = files.flatMap<{ file: File; kind: 'image' | 'video' }>((file) => {
+    if (file.size > VIDEO_REF_FILE_LIMIT) return [];
+    if (/\.(png|jpe?g|webp|gif)$/i.test(file.name)) return [{ file, kind: 'image' as const }];
+    if (type === 'video' && /\.(mp4|mov|webm)$/i.test(file.name)) return [{ file, kind: 'video' as const }];
+    return [];
+  });
+  const selected = supported.slice(0, room);
+  if (!selected.length) {
+    toast('warn', room ? '没有可用的参考文件' : '参考素材已满', room ? '请选择图片或当前页面支持的视频格式，单个文件不超过 20 MB' : '先移除一项再添加');
+    return;
+  }
+  try {
+    const uploads = await uploadFiles(selected.map(({ file }) => file));
+    const count = addRefs(type, uploads.map((upload, index) => ({
+      src: upload.url, t: upload.name.slice(0, 120), w: 0.6, from: 'local', kind: selected[index].kind,
+    })));
+    const skipped = files.length - count;
+    toast(skipped ? 'warn' : 'success', `已添加 ${count} 项参考素材`, skipped ? `跳过 ${skipped} 项，文件格式、大小或可用位置不符合要求` : '可拖动缩略图调整顺序');
+  } catch (error) {
+    toastError(error, '参考素材上传失败');
+  }
+}
+
 export const refOfResult = (r: Result, w: number, from?: RefInput['from']): RefInput => ({
-  src: r.type === 'image' ? r.src : thumbOf(r) || r.src,
+  src: r.type === 'audio' ? thumbOf(r) || r.src : r.src,
+  kind: r.type === 'audio' ? undefined : r.type,
   w,
   from,
   rid: r.id,
@@ -255,21 +332,10 @@ export function addRefItem(rid: string) {
   const s = getState();
   const r = resultById(s, rid);
   if (!r) return;
-  if (r.type !== 'image') {
-    toast('warn', '参考素材只能是图片', '视频生成的第一张图片会作为首帧');
-    return;
-  }
   const t = s.type;
-  if (s.refs[t].length >= MAX_REFS) {
-    toast('warn', '最多 4 项', '先移除一项再加');
-    return;
-  }
-  if (s.refs[t].some((x) => x.rid === rid)) {
-    toast('info', '已经在参考里了');
-    return;
-  }
-  setState((st) => void st.refs[t].push(refOfResult(r, 0.6, 'library')));
-  toast('success', '已加入参考', '生成时它会作为参考图影响结果');
+  if (r.type !== 'image' && !(r.type === 'video' && t === 'video')) return toast('warn', '当前创作类型无法使用这个素材');
+  if (!addRefs(t, [refOfResult(r, 0.6, 'library')])) return toast('info', '参考素材已满或已经添加');
+  toast('success', '已加入参考');
 }
 
 /** 系列一致性：生成时把基准塞进参考素材与参数 */
@@ -279,7 +345,7 @@ function anchorInto(s: State, t: MediaType) {
   const it = canvasItems(s).find((i) => i.id === a.cvsId);
   if (!it) return;
   const src = it.type === 'image' ? it.src || it.thumb : it.thumb || it.src;
-  if (src && !s.refs[t].some((r) => r.src === src) && s.refs[t].length < MAX_REFS) {
+  if (src && !s.refs[t].some((r) => r.src === src) && s.refs[t].length < MAX_REFS && (t !== 'video' || !s.refs.video.length)) {
     s.refs[t].unshift({ src, w: 0.75, from: 'anchor', rid: it.rid, t: it.t });
   }
   const { type: _t, ...params } = a.params;
@@ -292,7 +358,7 @@ export function jobBody(s: State, t: MediaType): CreateJobBody {
   const p = s.params[t];
   const base = { type: t, ws: s.ws, model: p.model, prompt: s.prompt[t], negative: s.negative[t] || undefined, refs: s.refs[t] };
   if (t === 'image') return { ...base, ratio: p.ratio, count: p.count, res: p.res, seed: p.seed || undefined, format: p.format, refWeight: p.refWeight };
-  if (t === 'video') return { ...base, ratio: p.ratio, dur: p.dur, cam: p.cam, loop: p.loop, firstFrame: p.firstFrame, vres: p.vres };
+  if (t === 'video') return { ...base, ratio: p.ratio, dur: p.dur, cam: p.cam?.trim(), loop: p.loop, firstFrame: p.firstFrame, videoRefMode: p.videoRefMode, vres: p.vres };
   return { ...base, use: p.use, dur: p.dur, voice: p.voice, mood: p.mood, lang: p.lang, volume: p.volume };
 }
 
@@ -315,7 +381,13 @@ export async function gen() {
   });
   setTimeout(() => setState((s) => void (s.genLock = false)), 900);
   try {
-    const { jobs } = await api.post<{ jobs: Job[] }>('/api/jobs', { jobs: [jobBody(getState(), t)] });
+    const body = jobBody(getState(), t);
+    if (t === 'video') {
+      const plan = planVideoRefs(body.refs, body, m);
+      if (plan.error) return toast('warn', plan.error);
+      if (m.usageBilling && plan.items.some(({ role }) => role === 'reference_video')) return toast('warn', '平台网关尚未开放参考视频提交', '请改用参考图片');
+    }
+    const { jobs } = await api.post<{ jobs: Job[] }>('/api/jobs', { jobs: [body] });
     const j = jobs[0];
     if (j && j.status !== 'failed') {
       const n = getState().jobs.filter((x) => x.status === 'queued' || x.status === 'running').length;
@@ -349,7 +421,10 @@ export function reuseParams(rid: string) {
     st.cvsPop = null;
     const p = st.params[t];
     if (t === 'image') Object.assign(p, { model: j.model, ratio: j.ratio || '1:1', count: j.count || 4, res: j.res || '2k' });
-    else if (t === 'video') Object.assign(p, { model: j.model, ratio: j.ratio || '9:16', dur: j.dur || VIDEO_DUR_DEF, cam: j.cam || '固定' });
+    else if (t === 'video') {
+      Object.assign(p, { model: j.model, ratio: j.ratio || '9:16', dur: j.dur || VIDEO_DUR_DEF, cam: j.cam || '', firstFrame: j.firstFrame ?? true, videoRefMode: j.videoRefMode, vres: j.vres, loop: j.loop });
+      st.customCamera = !j.cam || !CAMS.includes(j.cam);
+    }
     else Object.assign(p, { model: j.model, use: j.use || 'tts', dur: j.dur || 30, voice: j.voice || p.voice, mood: j.mood || p.mood });
     fixParams(st);
   });
@@ -579,6 +654,11 @@ export function batchDownload(ids: string[], name = '') {
   const local = rs.filter((r) => r.src.startsWith('/files/'));
   if (!local.length) {
     toast('warn', '没有可打包的文件', rs.length ? '选中的都是只有链接的素材，没有本机文件' : '先选中要下载的内容');
+    return;
+  }
+  if (local.length === 1) {
+    downloadUrl(resultDownloadUrl(local[0]));
+    toast('success', '已开始下载原文件', rs.length > 1 ? `跳过没有本机文件的 ${rs.length - 1} 项` : local[0].title);
     return;
   }
   const picked = local.slice(0, 500);
@@ -1304,6 +1384,6 @@ export async function editSave() {
 /* ---------------- 杂项 ---------------- */
 
 export const refPool = (s: State) =>
-  libResults(s).filter((r) => r.type === 'image' && (s.type === 'image' || s.type === 'video') && (s.refScope === 'all' || r.ws === s.ws));
+  libResults(s).filter((r) => (s.type === 'video' ? r.type !== 'audio' : s.type === 'image' && r.type === 'image') && (s.refScope === 'all' || r.ws === s.ws));
 export const agentParamLabel = agentParamText;
 export { resoOf, inScope };

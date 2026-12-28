@@ -136,7 +136,8 @@ AIGC_ACCOUNT_PROVIDER=mock AIGC_CLOUD_URL=http://127.0.0.1:5790 pnpm dev:server
 - 视频：`POST {gatewayBase}/v1/videos`。画幅只由 `ratio` 表达、清晰度只由 `resolution`（大写档位，如 `768P` / `2K`），**不传 `size`**：参考文档 §6.3 明确同传 `size` 与 `resolution` 时以上游档位为准，而档位不含宽高比，会退回 16:9——这是「选 9:16 出 16:9」的根因。有首帧参考时改用 multipart，并先把参考图裁成目标画幅再作为 `input_reference` 上传。时长由用户自定义（默认 3 秒），原样按整秒字符串传。把返回的 `id` 原样存为上游任务 ID，每 3–5 秒 `GET /v1/videos/{id}`，超过 10 分钟不判失败：自动延长等待并小字提示耐心等待，60 分钟兜底上限，成功后 `GET /v1/videos/{id}/content` 取 mp4。
 - 计费：视频创建返回 200 即已按秒扣费，任务失败也不退；因此失败后**不会自动重建**，重跑需要用户手动确认。余额每 10 秒自动刷新。
 - 每个任务的消耗：清单里的美元标价折算成预估点数（1 USD ≈ 7.2 点），生成结束后从 `GET /app/entitlements/ledger`（`/consumer/entitlements/ledger` 回退）里把 `reason = litellm usage` 的扣点条目按时间窗一对一匹配到任务上；没匹配到先标「待结算」，后台每分钟补对一次。
-- 参数边界：`ratio` / `seconds` / `resolution` / 首帧 `input_reference` 是真实接口字段；运镜、循环点、负面提示会拼进 `prompt`；`fps` 没有对应字段，不发送。
+- 单张视频首帧沿用 `input_reference`。Seedance 首尾帧和多图走 JSON `content`，Wan 3 / HappyWan 走 `media`。首尾帧按参考素材顺序对应首、尾，两张都按所选画幅裁切。多素材模式使用参考图角色。运镜、循环点和负面提示仍拼进 `prompt`。
+- 参考视频可先存到本机参考栏。标准 LiteLLM 的 Seedance 和 Wan 创建接口会因计费规则拒绝视频参考，创作台在提交前给出提示。真实本地视频输入还需要网关实现素材上传、上游可访问的地址及视频参考计费。参见 [LiteLLM Seedance 说明](https://docs.litellm.ai/docs/providers/volcano#video-generation) 和 [LiteLLM Wan 说明](https://docs.litellm.ai/docs/providers/qwencloud#video-generation)。
 - 密钥：复用账号会话里的长期 LiteLLM key，只在后端使用；401 时丢本地副本重换一次，422 = 积分不足。
 
 ## 音频

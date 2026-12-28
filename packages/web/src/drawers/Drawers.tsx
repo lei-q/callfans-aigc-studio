@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
 import QRCode from 'qrcode';
 import type { AccountDocuments, ForgotReply, Job, OrderDto, RegisterStartReply, Result } from '@aigc/shared';
-import { HELP_TOPICS, MAX_REFS, POST_LIMITS, POST_PLATFORMS, TYPES, mmss, paramsBrief, pointsOf, pointsText, timeLabel } from '@aigc/shared';
+import { HELP_TOPICS, POST_LIMITS, POST_PLATFORMS, TYPES, mmss, paramsBrief, pointsOf, pointsText, timeLabel } from '@aigc/shared';
 import { useStore } from '../store';
 import {
   addRefItem,
@@ -44,6 +44,7 @@ import {
   postSave,
   postSetCover,
   prepayOrder,
+  refLimit,
   refPool,
   registerComplete,
   registerStart,
@@ -52,11 +53,12 @@ import {
   resetPassword,
   retryJob,
   saveMeta,
+  uploadRefs,
 } from '../store/actions';
 import { addResultToCanvas } from '../canvas/ops';
 import { togglePlay } from '../store/player';
 import { balance, dailyFreeLeft, jobById, libResults, modelOf, payChannels, queueJobs, resultById, topupOpen } from '../store/selectors';
-import { cssOfEdit } from '../lib/util';
+import { cssOfEdit, pickFiles } from '../lib/util';
 import { DangerButton, Empty, Icon, MediaThumb, ProjectMini, StatusChip, TaskIc, TypeChip, Wave } from '../components/common';
 
 export function Drawer() {
@@ -550,11 +552,16 @@ function RefAddDrawer() {
   const s = useStore();
   const pool = refPool(s);
   const picked = s.refs[s.type].map((x) => x.rid);
-  const full = s.refs[s.type].length >= MAX_REFS;
+  const limit = refLimit(s.type);
+  const full = s.refs[s.type].length >= limit;
   return (
     <>
-      <Head ic="image" title="添加参考素材" sub={`${TYPES[s.type].name} · ${pool.length} 项可选 · 最多 4 项`} />
+      <Head ic="image" title="添加参考素材" sub={`${TYPES[s.type].name} · 最多 ${limit} 项`} />
       <div className="drawer-body">
+        <button className="btn sm soft" disabled={full} onClick={async () => {
+          const files = await pickFiles(s.type === 'video' ? 'image/*,.mp4,.mov,.webm' : 'image/*', true);
+          await uploadRefs(files, s.type);
+        }}><Icon name="upload" />{s.type === 'video' ? '从电脑添加图片或视频' : '从电脑添加图片'}</button>
         <div className="field-head" style={{ marginBottom: 10 }}>
           <span className="field-hint">当前项目 / 全部项目</span>
           <span className="grow" />
@@ -578,7 +585,7 @@ function RefAddDrawer() {
                   <MediaThumb r={r} />
                   <span className="cpi-meta">
                     <span className="cpi-name">{r.title}</span>
-                    <span className="cpi-act">{added ? '已加入' : full ? '已满 4 项' : '+ 添加'}</span>
+                    <span className="cpi-act">{added ? '已加入' : full ? '参考素材已满' : '+ 添加'}</span>
                   </span>
                   <span className="st-ws">
                     <ProjectMini ws={r.ws} />

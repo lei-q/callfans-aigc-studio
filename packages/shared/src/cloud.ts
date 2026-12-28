@@ -148,9 +148,10 @@ export interface GatewayModel {
 }
 
 export interface GatewayRef {
-  /** 参考图 data URL（本地文件没有公网地址） */
+  /** 参考素材的 data URL 或上游可访问的地址。 */
   dataUrl: string;
   weight?: number;
+  role?: import('./videoRefs').VideoRefRole;
 }
 
 export interface GatewayJobBody {

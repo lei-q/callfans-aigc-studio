@@ -38,10 +38,19 @@ export const KNOWN_RATIOS: [string, number][] = [
 ];
 
 export function ratioLabel(w: number, h: number): string {
-  if (!w || !h) return '1:1';
+  if (!Number.isFinite(w) || !Number.isFinite(h) || w <= 0 || h <= 0) return '1:1';
   const r = w / h;
   const hit = KNOWN_RATIOS.find(([, v]) => Math.abs(v - r) / v < 0.02);
   if (hit) return hit[0];
+  if (!Number.isInteger(w) || !Number.isInteger(h)) {
+    for (let denominator = 1; denominator <= 64; denominator++) {
+      const numerator = Math.round(r * denominator);
+      if (numerator > 0 && numerator <= 9999 && Math.abs(r - numerator / denominator) < 0.0001) return `${numerator}:${denominator}`;
+    }
+    const scale = 9999 / Math.max(w, h);
+    w = Math.max(1, Math.round(w * scale));
+    h = Math.max(1, Math.round(h * scale));
+  }
   const g = (a: number, b: number): number => (b ? g(b, a % b) : a);
   const d = g(w, h);
   return `${Math.round(w / d)}:${Math.round(h / d)}`;

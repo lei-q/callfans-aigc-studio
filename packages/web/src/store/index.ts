@@ -26,7 +26,7 @@ import type {
   UpdateState,
   WalletDto,
 } from '@aigc/shared';
-import { DIVERGE_DEFAULT, EDIT_DEF, PEN_COLORS } from '@aigc/shared';
+import { EDIT_DEF, PEN_COLORS } from '@aigc/shared';
 
 export type Page = 'studio' | 'jobs' | 'library' | 'projects' | 'models' | 'api' | 'aesthetic' | 'settings';
 export interface AgentPlanState {
@@ -99,6 +99,7 @@ export interface State {
   optimize: OptimizeReply | null;
   optimizing: boolean;
   adv: boolean;
+  customCamera: boolean;
   genLock: boolean;
 
   /* ---------------- 列表筛选 ---------------- */
@@ -110,6 +111,7 @@ export interface State {
   libSearch: string;
   libScope: 'ws' | 'all';
   libSelect: string[];
+  libraryOrder: string[];
   refScope: 'ws' | 'all';
   editScope: 'ws' | 'all';
   aestheticFilter: 'all' | 'image' | 'video' | 'web';
@@ -135,10 +137,13 @@ export interface State {
   cvsPen: { on: boolean; color: string; lw: number };
   editTextId: string | null;
   linkLabelEdit: string | null;
-  diverge: { srcId: string; axes: string[] } | null;
+  diverge: { ids: string[]; axes: string[]; instruction: string } | null;
   /** 发散面板上次勾选的方向：关掉再打开沿用，不回到出厂默认 */
   divergeAxes: string[];
-  platforms: { srcId: string; picks: string[] } | null;
+  groupAxes: string[];
+  cropRatios: string[];
+  platformPicks: string[];
+  platforms: { ids: string[]; picks: string[] } | null;
   /** 裁切弹层 / 视频工具弹层：对哪个画布元素操作 */
   crop: { srcId: string } | null;
   vtool: { srcId: string } | null;
@@ -211,12 +216,13 @@ export const initialState: State = {
   refs: { image: [], video: [], audio: [] },
   params: {
     image: { model: '', ratio: '1:1', count: 4, res: '2k', seed: '', refWeight: 0.6, format: 'PNG' },
-    video: { model: '', ratio: '9:16', dur: 3, cam: '推近', firstFrame: true, loop: false, vres: '720p' },
+    video: { model: '', ratio: '9:16', dur: 3, cam: '', firstFrame: true, loop: false, vres: '720p' },
     audio: { model: '', use: 'tts', dur: 30, voice: 'lan', mood: 'morning', lang: '中文', volume: 80 },
   },
   optimize: null,
   optimizing: false,
   adv: false,
+  customCamera: true,
   genLock: false,
 
   queueFilter: 'all',
@@ -227,6 +233,7 @@ export const initialState: State = {
   libSearch: '',
   libScope: 'ws',
   libSelect: [],
+  libraryOrder: [],
   refScope: 'ws',
   editScope: 'ws',
   aestheticFilter: 'all',
@@ -249,7 +256,10 @@ export const initialState: State = {
   editTextId: null,
   linkLabelEdit: null,
   diverge: null,
-  divergeAxes: [...DIVERGE_DEFAULT],
+  divergeAxes: [],
+  groupAxes: [],
+  cropRatios: [],
+  platformPicks: [],
   platforms: null,
   crop: null,
   vtool: null,

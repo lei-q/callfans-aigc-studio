@@ -5,7 +5,6 @@ import {
   CAMS,
   EXPAND_THRESHOLD,
   LANGS,
-  MAX_REFS,
   MOODS,
   RATIOS,
   RESOS,
@@ -20,6 +19,7 @@ import {
   estPoints,
   estTimeText,
   imageSizeOf,
+  imagePrompt,
   pickVideoResolution,
   resoOf,
   pointsText,
@@ -27,6 +27,7 @@ import {
   videoResLabel,
 } from '@aigc/shared';
 import { Icon, TaskIc, jobIconCls } from '../components/common';
+import { ReferenceInputs } from '../components/ReferenceInputs';
 import { AgentDock } from '../canvas/AgentDock';
 import { CanvasPanel } from '../canvas/CanvasPanel';
 import { anchorApply, anchorToggle, toggleForm } from '../canvas/ops';
@@ -37,7 +38,6 @@ import {
   changeModel,
   clearPrompt,
   copyPrompt,
-  cycleRef,
   dismissOptimize,
   estCost,
   gen,
@@ -45,7 +45,6 @@ import {
   openLibraryType,
   openQueue,
   optimizePrompt,
-  removeRef,
   setNegative,
   setParam,
   setPrompt,
@@ -194,7 +193,7 @@ function Composer() {
   const plen = prompt.trim().length;
   const thin = plen < EXPAND_THRESHOLD;
   const free = dailyFreeLeft(s);
-  const refs = s.refs[t];
+  const quantityInPrompt = t === 'image' ? imagePrompt(prompt).requestedCount : undefined;
   const models = modelsFor(s, t, t === 'audio' ? p.use : undefined);
 
   return (
@@ -253,6 +252,7 @@ function Composer() {
               </span>
             </div>
           </div>
+          {quantityInPrompt != null && <div className="ref-note">出图张数以「数量」选项为准，每张单独输出。</div>}
           {opt && (
             <div className="diff-box" style={{ marginTop: 8 }}>
               <div className="diff-row">
@@ -290,55 +290,7 @@ function Composer() {
           )}
         </div>
 
-        {t !== 'audio' && (
-          <div className={`field-block ref-block ${s.refDropHot ? 'hot' : ''}`} data-ref-drop>
-            <div className="field-head">
-              <span className="field-label">
-                <Icon name="upload" />
-                参考素材
-              </span>
-              <span className="field-hint">
-                {refs.length} / {MAX_REFS} · {t === 'image' && m.usageBilling ? '从画布拖过来；上传顺序就是参考顺序' : '从画布拖过来，或点缩略图切换参考强度'}
-              </span>
-            </div>
-            <div className="ref-row">
-              {refs.map((r, i) => (
-                <div key={`${r.src}-${i}`} className="ref-thumb" title="点击调整参考强度" onClick={() => cycleRef(i)}>
-                  <img src={r.src} alt="参考素材" />
-                  <span className="rf-weight">{r.w.toFixed(2)}</span>
-                  {r.from === 'canvas' && <span className="rf-from">画布</span>}
-                  {r.from === 'anchor' && <span className="rf-from">基准</span>}
-                  <span
-                    className="rf-x"
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      removeRef(i);
-                    }}
-                  >
-                    <Icon name="x" />
-                  </span>
-                </div>
-              ))}
-              {refs.length < MAX_REFS && (
-                <button className="ref-add" title="从素材库添加参考素材" onClick={() => openDrawer('ref-add')}>
-                  <Icon name="plus" />
-                </button>
-              )}
-            </div>
-            <div className="ref-note">
-              <Icon name="shield" />
-              {m.channel === 'direct' && t === 'image' && m.maxInputImages === 0
-                ? '当前模型不支持参考图，生成时会忽略参考素材。'
-                : t === 'image' && m.usageBilling
-                  ? '参考图会通过平台图片编辑接口（/v1/images/edits）一起上传，最多 4 张，按顺序参与编辑；结果张数以平台返回为准。'
-                  : t === 'video'
-                    ? m.channel === 'cloud'
-                      ? '平台视频接口只支持一张参考图：第一张会先按所选画幅居中裁切，再作为首帧上传（可在下面切换为纯文生视频），其余参考图不参与本次生成。'
-                      : '第一张参考图作为首帧，第二张作为参考图（最多 2 张）；参考图只用于本次生成，不会进入素材库。'
-                    : '参考图只用于本次生成，不会进入素材库。'}
-            </div>
-          </div>
-        )}
+        {t !== 'audio' && <ReferenceInputs model={m} />}
 
         <div className="field-block">
           {PARAM_NOTE}
@@ -555,18 +507,17 @@ function Params({ t }: { t: MediaType }) {
           <span className="form-label">
             运镜<span className="fl-hint">写进提示词</span>
           </span>
-          <Pills k="cam" value={p.cam} icon="camera" opts={CAMS.map((c) => [c, c] as [string, string])} />
-        </div>
-        <div className="form-row">
-          <span className="form-label">首帧参考</span>
-          <Pills
-            k="firstFrame"
-            value={p.firstFrame}
-            opts={[
-              [true, '使用参考图作首帧'],
-              [false, '纯文生视频'],
-            ]}
-          />
+          <div className="opt-pills">
+            <button type="button" className={`opt-pill ${s.customCamera ? 'on' : ''}`} aria-pressed={s.customCamera} onClick={() => setState((st) => {
+              if (!st.customCamera) st.params.video.cam = '';
+              st.customCamera = true;
+            })}>自定义</button>
+            {CAMS.map((camera) => <button key={camera} type="button" className={`opt-pill ${!s.customCamera && p.cam === camera ? 'on' : ''}`} onClick={() => setState((st) => {
+              st.customCamera = false;
+              st.params.video.cam = camera;
+            })}>{camera}</button>)}
+          </div>
+          {s.customCamera && <input className="form-input" aria-label="自定义运镜" placeholder="自定义运镜，可留空" maxLength={200} value={p.cam ?? ''} onChange={(event) => setParam('cam', event.target.value)} />}
         </div>
       </>
     );

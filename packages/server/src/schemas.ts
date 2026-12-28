@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { MAX_JOB_BATCH, MAX_VIDEO_JOB_REFS } from '@aigc/shared';
 
 /* 请求体校验：只放行已知字段，客户端塞进来的多余字段一律丢掉 */
 
@@ -7,7 +8,8 @@ const mediaType = z.enum(['image', 'video', 'audio']);
 export const refSchema = z.object({
   src: z.string().min(1).max(30_000_000),
   w: z.number().min(0).max(1),
-  from: z.enum(['canvas', 'library', 'anchor']).optional(),
+  from: z.enum(['canvas', 'library', 'anchor', 'local']).optional(),
+  kind: z.enum(['image', 'video']).optional(),
   rid: z.string().optional(),
   t: z.string().max(200).optional(),
 });
@@ -18,7 +20,7 @@ export const createJobSchema = z.object({
   model: z.string().min(1),
   prompt: z.string().max(8000),
   negative: z.string().max(2000).optional(),
-  refs: z.array(refSchema).max(4).default([]),
+  refs: z.array(refSchema).max(MAX_VIDEO_JOB_REFS).default([]),
   name: z.string().max(80).optional(),
   divergeAxis: z.string().max(20).optional(),
   platform: z.string().max(20).optional(),
@@ -27,7 +29,7 @@ export const createJobSchema = z.object({
   count: z.number().int().min(1).max(8).optional(),
   res: z.enum(['1080p', '2k', '4k']).optional(),
   dur: z.number().min(1).max(600).optional(),
-  cam: z.string().max(10).optional(),
+  cam: z.string().trim().max(200).optional(),
   vres: z.string().max(10).optional(),
   use: z.enum(['tts', 'music', 'sfx']).optional(),
   voice: z.string().max(20).optional(),
@@ -39,10 +41,11 @@ export const createJobSchema = z.object({
   loop: z.boolean().optional(),
   volume: z.number().optional(),
   firstFrame: z.boolean().optional(),
+  videoRefMode: z.enum(['frames', 'reference']).optional(),
   refWeight: z.number().optional(),
 });
 
-export const createJobsSchema = z.object({ jobs: z.array(createJobSchema).min(1).max(12) });
+export const createJobsSchema = z.object({ jobs: z.array(createJobSchema).min(1).max(MAX_JOB_BATCH) });
 
 export const patchResultSchema = z.object({
   home: z.enum(['inbox', 'canvas', 'library', 'draft']).optional(),
@@ -73,10 +76,12 @@ const canvasItem = z
     kind: z.enum(['media', 'web', 'post', 'file', 'draw', 'node', 'text', 'group']),
     x: z.number(),
     y: z.number(),
+    memberIds: z.array(z.string().max(64)).max(5000).optional(),
   })
   .passthrough();
 
 export const boardSchema = z.object({
+  revision: z.number().int().nonnegative().optional(),
   items: z.array(canvasItem).max(5000),
   links: z.array(z.object({ id: z.string(), from: z.string(), to: z.string(), label: z.string().max(24).optional() })).max(10000),
   view: z.object({ x: z.number(), y: z.number(), k: z.number() }),

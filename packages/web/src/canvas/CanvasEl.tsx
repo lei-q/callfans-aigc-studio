@@ -56,7 +56,9 @@ export const CanvasEl = memo(function CanvasEl({ it, idx, sel, saved, editing, a
           <Icon name="x" />
         </button>
       </div>
-      <span className="cvs-grip" data-grip={it.id} title="拖动改大小" />
+      {(it.kind === 'media' && it.type === 'image' ? ['nw', 'ne', 'sw', 'se'] : ['se']).map((corner) => (
+        <span key={corner} className={`cvs-grip ${corner}`} data-grip={it.id} data-corner={corner} title="拖动改大小" />
+      ))}
     </>
   );
   const cls = (k: string, extra = '') => `cvs-el cvs-${k} ${sel ? 'sel' : ''} ${extra}`;

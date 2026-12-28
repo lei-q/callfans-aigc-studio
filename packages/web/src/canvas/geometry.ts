@@ -9,9 +9,21 @@ export { CVS_AR, CVS_H_FILE, CVS_H_NODE, CVS_H_POST, CVS_H_WEB, CVS_W, CVS_W_TEX
 
 export const TEXT_MAX_W = 420;
 export const CVS_W_MIN = 64;
-export const CVS_W_MAX = 720;
-export const CVS_K_MIN = 0.35;
-export const CVS_K_MAX = 2.6;
+export const CVS_W_MAX = 1440;
+export const CVS_K_MIN = 0.01;
+export const CVS_K_MAX = 8;
+
+export function resizeFromCorner(item: CanvasItem, corner: string, dx: number, dy: number) {
+  const west = corner.includes('w');
+  const north = corner.includes('n');
+  const w0 = cvsItemW(item);
+  const h0 = cvsItemH(item);
+  const fromX = (west ? -dx : dx);
+  const fromY = (north ? -dy : dy) * w0 / h0;
+  const w = Math.round(Math.max(CVS_W_MIN, Math.min(CVS_W_MAX, w0 + (Math.abs(fromX) >= Math.abs(fromY) ? fromX : fromY))));
+  const height = cvsItemH({ ...item, w });
+  return { w, x: item.x + (west ? w0 - w : 0), y: item.y + (north ? h0 - height : 0) };
+}
 export const TEXT_SIZE_NAME = { sm: '小（备注）', md: '中（正文）', lg: '大（标题）' } as const;
 
 /** 元素层级：z 越大越靠上，未设置时按数组顺序 */
