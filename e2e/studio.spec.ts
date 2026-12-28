@@ -87,10 +87,34 @@ test('首启是干净的：没有示例数据，生成入口引导登录', async
   await expect(page.locator('.result-card')).toHaveCount(0);
   await page.locator('.side-item', { hasText: '创作' }).first().click();
   await expect(page.locator('.gen-btn', { hasText: '登录后生成' })).toBeVisible();
+});
 
-  await page.setViewportSize({ width: 2560, height: 1080 });
-  const mainWidth = await page.locator('.main').evaluate((element) => element.clientWidth);
-  expect((await page.locator('.studio-with-canvas').boundingBox())!.width).toBeCloseTo(mainWidth, 0);
+test('导航页面用满主区，窄屏下任务表格在卡片内横向滚动', async ({ page }) => {
+  await open(page);
+  const labels = ['图像创作', '视频创作', '音频创作', '任务记录', '素材库', '项目画板', '审美库', '模型与价格', 'API 接入', '设置'];
+  const main = page.locator('.main');
+  for (const width of [1280, 2560]) {
+    await page.setViewportSize({ width, height: 1080 });
+    for (const label of labels) {
+      await page.locator('.side-item', { hasText: label }).click();
+      await expect(main.locator('.page-title')).toHaveText(label);
+      const dimensions = await main.evaluate((element) => ({
+        visibleWidth: element.clientWidth,
+        scrollWidth: element.scrollWidth,
+        pageWidth: element.querySelector('.page')!.getBoundingClientRect().width,
+      }));
+      expect(dimensions.pageWidth, label).toBeCloseTo(dimensions.visibleWidth, 0);
+      expect(dimensions.scrollWidth, label).toBe(dimensions.visibleWidth);
+      if (label === '任务记录') {
+        const table = await page.locator('.jobs-table').evaluate((element) => ({ visibleWidth: element.clientWidth, scrollWidth: element.scrollWidth }));
+        expect(table.scrollWidth > table.visibleWidth).toBe(width === 1280);
+      }
+      if (label === '设置') {
+        const columns = await page.locator('.settings-page').evaluate((element) => getComputedStyle(element).gridTemplateColumns.split(' ').length);
+        expect(columns).toBe(width === 2560 ? 2 : 1);
+      }
+    }
+  }
 });
 
 test('登录 → 支付宝扫码充值 → 余额到账', async ({ page }) => {

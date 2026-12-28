@@ -188,7 +188,7 @@ function ToolsSection() {
   const load = () => void api.get<{ tools: ToolInfoDto[] }>('/api/tools').then((r) => setTools(r.tools)).catch(() => setTools([]));
   useEffect(load, []);
   return (
-    <div className="catalog-sec">
+    <div className="catalog-sec settings-tools">
       <div className="catalog-sec-name">本机工具</div>
       <div className="card set-card">
         {(tools || []).map((t) => (

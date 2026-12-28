@@ -68,7 +68,10 @@ button.avatar:hover { color: var(--primary); border-color: var(--primary-border)
 .key-once code { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; background: var(--surface); border: 1px solid var(--border); padding: 2px 6px; border-radius: 6px; margin-left: 6px; user-select: all; }
 
 /* ---------- 设置页 ---------- */
-.settings-page .catalog-sec { max-width: 980px; }
+@media (min-width: 1540px) {
+  .settings-page { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); column-gap: 16px; align-items: start; }
+  .settings-page > .toolbar, .settings-page > .settings-tools { grid-column: 1 / -1; }
+}
 .set-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(280px, 1fr)); gap: 10px; margin-bottom: 10px; }
 .set-choice {
   display: flex; align-items: flex-start; gap: 10px; text-align: left; padding: 12px 14px; cursor: pointer;
