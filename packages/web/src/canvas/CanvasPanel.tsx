@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import type { CanvasItem, CanvasView } from '@aigc/shared';
 import { DIVERGE_AXES, MAX_JOB_BATCH, PEN_COLORS, PLATFORMS, TYPES, TYPE_KEYS, clamp, paramsBrief, pointsOf, pointsText, round1, singleUnitCost, timeLabel } from '@aigc/shared';
 import { Icon } from '../components/common';
@@ -62,6 +62,7 @@ function OpenCanvas() {
   const gridRef = useRef<HTMLDivElement>(null);
   const zoomRef = useRef<HTMLSpanElement>(null);
   const actRef = useRef<Act | null>(null);
+  const pendingView = useRef<CanvasView | null>(null);
   const commitTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   const items = board.items;
@@ -78,13 +79,28 @@ function OpenCanvas() {
     if (zoomRef.current) zoomRef.current.textContent = `${Math.round(v.k * 100)}%`;
   };
   useLayoutEffect(() => {
+    // 旧的画板保存回包可能先于本次手势落盘，期间保留用户正在操作的视口。
+    if (pendingView.current && op.live.ws === ws && op.live.view === pendingView.current) return;
+    pendingView.current = null;
     op.live.ws = ws;
     op.live.view = { ...board.view };
     applyView(board.view);
   }, [ws, board.view]);
+  const previewView = (view: CanvasView) => {
+    pendingView.current = view;
+    op.live.view = view;
+    applyView(view);
+  };
   const commitView = () => {
     if (commitTimer.current) clearTimeout(commitTimer.current);
-    commitTimer.current = setTimeout(() => op.live.view && op.setView(op.live.view), 200);
+    const view = pendingView.current;
+    commitTimer.current = setTimeout(() => {
+      commitTimer.current = null;
+      if (view && getState().ws === ws && op.live.ws === ws && op.live.view === view) {
+        pendingView.current = null;
+        op.setView(view);
+      }
+    }, 200);
   };
 
   /* ---------------- 连线：拖动中直接改 path，跟得上手指 ---------------- */
@@ -303,8 +319,7 @@ function OpenCanvas() {
       }
       if (a.mode === 'pan') {
         const v = op.currentView();
-        op.live.view = { ...v, x: a.ox + dx, y: a.oy + dy };
-        applyView(op.live.view);
+        previewView({ ...v, x: a.ox + dx, y: a.oy + dy });
         return;
       }
       if (a.mode === 'resize') {
@@ -432,8 +447,7 @@ function OpenCanvas() {
       const factor = e.ctrlKey ? Math.exp(-e.deltaY / 100) : e.deltaY < 0 ? 1.12 : 1 / 1.12;
       const k2 = clamp(v.k * factor, Math.min(v.k, CVS_K_MIN), CVS_K_MAX);
       if (k2 === v.k) return;
-      op.live.view = { x: mx - ((mx - v.x) / v.k) * k2, y: my - ((my - v.y) / v.k) * k2, k: k2 };
-      applyView(op.live.view);
+      previewView({ x: mx - ((mx - v.x) / v.k) * k2, y: my - ((my - v.y) / v.k) * k2, k: k2 });
       commitView();
     };
 
@@ -515,7 +529,6 @@ function OpenCanvas() {
     if (link && /^https?:\/\//i.test(link.trim())) void op.addLink(link.trim().split('\n')[0], e.clientX, e.clientY);
   };
 
-  const v = board.view;
   const groupCount = (g: CanvasItem) => op.groupMembers(getState(), g.id).length;
   const sorted = items.map((it, idx) => ({ it, idx })).sort((a, b) => (a.it.z ?? 100 + a.idx) - (b.it.z ?? 100 + b.idx));
   const center = (id: string) => {
@@ -600,8 +613,8 @@ function OpenCanvas() {
         onDragLeave={(e) => !vpRef.current?.contains(e.relatedTarget as Node) && setDropOn('')}
         onDrop={onDrop}
       >
-        <div className="cvs-grid" id="cvsGrid" ref={gridRef} style={gridStyle(v)} />
-        <div className="cvs-world" id="cvsWorld" ref={worldRef} style={{ transform: `translate(${v.x}px, ${v.y}px) scale(${v.k})` }}>
+        <div className="cvs-grid" id="cvsGrid" ref={gridRef} />
+        <div className="cvs-world" id="cvsWorld" ref={worldRef}>
           <svg className="cvs-links" id="cvsLinks" viewBox="-2000 -2000 8000 8000">
             <defs>
               <marker id="cvsArrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
@@ -903,54 +916,34 @@ function CanvasMenu() {
 
 function CanvasFoot({ zoomRef }: { zoomRef: React.RefObject<HTMLSpanElement | null> }) {
   const s = useStore();
+  const hasSelection = s.canvasSel.length > 0;
   const group = s.canvasSel.length === 1 ? canvasItems(s).find((item) => item.id === s.canvasSel[0] && item.kind === 'group') : undefined;
   const sel = op.effectiveSelection(s);
-  const k = boardOf(s).view.k;
-  const shown = Math.round((op.live.ws === s.ws && op.live.view ? op.live.view.k : k) * 100);
-  /* 百分比平时由 applyView 直接写 DOM（拖动缩放不触发重渲染）；这里负责挂载和常规重渲染后对齐。
-     span 本身不交给 React 任何子节点——否则我们写 textContent 会顶掉 React 记录的文本节点，
-     提交阶段再去 removeChild 就会报 NotFoundError。 */
-  const shownRef = useRef(shown);
-  shownRef.current = shown;
-  const attachZoom = useCallback(
-    (n: HTMLSpanElement | null) => {
-      zoomRef.current = n;
-      /* 选中状态切换时 span 会换位置重挂，effect 的依赖没变、不会重跑，所以在这里补一次 */
-      if (n) n.textContent = `${shownRef.current}%`;
-    },
-    [zoomRef],
-  );
-  useLayoutEffect(() => {
-    const n = zoomRef.current;
-    if (n && n.textContent !== `${shown}%`) n.textContent = `${shown}%`;
-  }, [shown, zoomRef]);
-  const zoom = <span className="cvs-zoom num" ref={attachZoom} />;
-  if (!s.canvasSel.length) {
-    return (
-      <div className="cvs-foot">
-        <span className="cvs-foot-hint">
-          <Icon name="target" />
-          拖空白处框选 · 空格拖动画布 · Delete 删除 · 滚轮缩放
-        </span>
-        <span className="grow" />
-        {zoom}
-      </div>
-    );
-  }
   const hasMedia = sel.some((i) => i.kind === 'media');
   const editable = sel.filter((item) => item.kind === 'media' && (item.type === 'image' || item.type === 'video') && item.src);
   const unsaved = sel.filter((i) => i.rid && !savedToLib(s, i.rid)).length;
   return (
-    <div className="cvs-foot on">
-      <span className="cvs-foot-count">
-        {group ? '组内' : '已选'} <b className="num">{sel.length}</b> 项
-      </span>
-      {zoom}
-      <button className="btn sm ghost cvs-clear" onClick={op.clearSel}>
+    <div className={hasSelection ? 'cvs-foot on' : 'cvs-foot'}>
+      {hasSelection ? (
+        <span className="cvs-foot-count">
+          {group ? '组内' : '已选'} <b className="num">{sel.length}</b> 项
+        </span>
+      ) : (
+        <>
+          <span className="cvs-foot-hint">
+            <Icon name="target" />
+            拖空白处框选 · 空格拖动画布 · Delete 删除 · 滚轮缩放
+          </span>
+          <span className="grow" />
+        </>
+      )}
+      {/* 保持节点常驻，由 applyView 同步更新百分比和画布。 */}
+      <span className="cvs-zoom num" ref={zoomRef} />
+      {hasSelection && <button className="btn sm ghost cvs-clear" onClick={op.clearSel}>
         <Icon name="x" />
         取消选择
-      </button>
-      <div className="cvs-use-row">
+      </button>}
+      {hasSelection && <div className="cvs-use-row">
         {group && <>
           <button className="btn sm soft" disabled={!sel.length} onClick={() => op.selectGroupMembers(group.id)}>选中组内素材</button>
           <button className="btn sm ghost" onClick={() => op.removeItem(group.id)}>解散分组</button>
@@ -987,7 +980,7 @@ function CanvasFoot({ zoomRef }: { zoomRef: React.RefObject<HTMLSpanElement | nu
           </>
         )}
         {group && sel.some((item) => item.src?.startsWith('/files/')) && <button className="btn sm ghost" onClick={() => void op.downloadSel()}>下载组内素材</button>}
-      </div>
+      </div>}
     </div>
   );
 }

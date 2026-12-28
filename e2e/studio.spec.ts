@@ -133,6 +133,63 @@ test('登录 → 支付宝扫码充值 → 余额到账', async ({ page }) => {
   await closeDrawer(page);
 });
 
+test('画布缩放读数实时同步，旧保存返回时保留新的倍率', async ({ page }) => {
+  await open(page);
+  const viewport = page.locator('#cvsViewport');
+  const readZoom = () => page.evaluate(() => {
+    const world = document.getElementById('cvsWorld')!;
+    const scale = new DOMMatrixReadOnly(getComputedStyle(world).transform).a;
+    return { percent: Math.round(scale * 100), label: document.querySelector('.cvs-zoom')!.textContent };
+  });
+  const storedScale = async () => {
+    const boot = (await (await page.request.get('/api/bootstrap')).json()) as {
+      ui: { ws?: string };
+      projects: { id: string }[];
+      boards: Record<string, { view: { k: number } }>;
+    };
+    return boot.boards[boot.ui.ws || boot.projects[0].id].view.k;
+  };
+  const wheel = async (deltaY: number) => {
+    const box = (await viewport.boundingBox())!;
+    await viewport.dispatchEvent('wheel', {
+      ctrlKey: true, deltaY, clientX: box.x + box.width / 2, clientY: box.y + box.height / 2, cancelable: true,
+    });
+  };
+
+  await page.keyboard.press('0');
+  await expect.poll(readZoom).toEqual({ percent: 100, label: '100%' });
+  await wheel(-Math.log(0.64) * 100);
+  await expect.poll(readZoom).toEqual({ percent: 64, label: '64%' });
+  await expect.poll(storedScale).toBeCloseTo(0.64);
+
+  let heldSave = false;
+  let releaseSave!: () => void;
+  const saveGate = new Promise<void>((resolve) => { releaseSave = resolve; });
+  await page.route('**/api/boards/*', async (route) => {
+    if (route.request().method() === 'PUT' && !heldSave) {
+      heldSave = true;
+      await saveGate;
+    }
+    await route.continue();
+  });
+  try {
+    await page.keyboard.press('0');
+    await expect.poll(() => heldSave).toBe(true);
+    await wheel(-500);
+    await expect.poll(readZoom).toEqual({ percent: 800, label: '800%' });
+    releaseSave();
+    await expect.poll(storedScale).toBe(8);
+    await expect.poll(readZoom).toEqual({ percent: 800, label: '800%' });
+  } finally {
+    releaseSave();
+  }
+
+  await wheel(900);
+  await expect.poll(readZoom).toEqual({ percent: 1, label: '1%' });
+  await page.locator('[title="适应窗口（F）"]').click();
+  await expect.poll(readZoom).toEqual({ percent: 100, label: '100%' });
+});
+
 test('充值：自定义金额可以是任意正整数', async ({ page }) => {
   await open(page);
   await ensureLogin(page);
