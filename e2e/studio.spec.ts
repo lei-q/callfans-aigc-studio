@@ -224,11 +224,15 @@ test('画布：框选、右键对齐、连线、撤销，刷新后仍在', async
   await generate(page, '2 张');
 
   const vp = page.locator('#cvsViewport');
+  const world = page.locator('#cvsWorld');
+  const selected = world.locator('.cvs-el.sel');
   const box = (await vp.boundingBox())!;
   await page.keyboard.press('f');
   await expect(vp).toHaveCSS('cursor', 'crosshair');
 
   /* 空格拖动会平移画布。 */
+  const currentTransform = () => world.evaluate((element) => getComputedStyle(element).transform);
+  const beforePan = await currentTransform();
   await page.mouse.move(box.x + 6, box.y + 6);
   await page.keyboard.down('Space');
   await expect(vp).toHaveCSS('cursor', 'grab');
@@ -237,17 +241,40 @@ test('画布：框选、右键对齐、连线、撤销，刷新后仍在', async
   await page.mouse.up();
   await page.keyboard.up('Space');
   await expect(vp).toHaveCSS('cursor', 'crosshair');
-  await expect(page.locator('#cvsWorld .cvs-el.sel')).toHaveCount(0);
+  await expect(world).not.toHaveCSS('transform', beforePan);
+  await expect(selected).toHaveCount(0);
   await page.keyboard.press('f');
 
-  /* 空白处直接拖动即可框选。 */
+  /* 空白处直接拖动，松手前就能看见框及选中的素材。 */
+  const beforeMarquee = await currentTransform();
+  const n = await world.locator('.cvs-el').count();
+  expect(n).toBeGreaterThanOrEqual(2);
   await page.mouse.move(box.x + 6, box.y + 6);
   await page.mouse.down();
   await page.mouse.move(box.x + box.width - 6, box.y + box.height - 6, { steps: 8 });
+  await expect(vp.locator('.cvs-marquee')).toBeVisible();
+  await expect(selected).toHaveCount(n);
   await page.mouse.up();
-  const n = await page.locator('#cvsWorld .cvs-el').count();
-  expect(n).toBeGreaterThanOrEqual(2);
-  await expect(page.locator('#cvsWorld .cvs-el.sel')).toHaveCount(n);
+  await expect(vp.locator('.cvs-marquee')).toHaveCount(0);
+  await expect(world).toHaveCSS('transform', beforeMarquee);
+  await expect(selected).toHaveCount(n);
+
+  /* 画布缩小后，选中轮廓仍接近 3 个屏幕像素。 */
+  await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+  const zoomBefore = await world.evaluate((element) => new DOMMatrixReadOnly(getComputedStyle(element).transform).a);
+  for (let i = 0; i < 5; i++) await page.mouse.wheel(0, 100);
+  await expect.poll(() => world.evaluate((element) => new DOMMatrixReadOnly(getComputedStyle(element).transform).a)).toBeLessThan(zoomBefore * 0.75);
+  await expect(selected.first()).toHaveCSS('outline-style', 'solid');
+  const ringWidth = await selected.first().evaluate((element) => {
+    const scale = new DOMMatrixReadOnly(getComputedStyle(element.parentElement!).transform).a;
+    return parseFloat(getComputedStyle(element).outlineWidth) * scale;
+  });
+  expect(ringWidth).toBeGreaterThan(2.4);
+  await page.keyboard.press('Delete');
+  await expect(world.locator('.cvs-el')).toHaveCount(0);
+  await page.keyboard.press('ControlOrMeta+z');
+  await expect(world.locator('.cvs-el')).toHaveCount(n);
+  await page.keyboard.press('f');
 
   /* 生成的图本来排成一行、顶部已对齐：先把第二张拖下去，后面的对齐才是一次真实改动 */
   const els = page.locator('#cvsWorld .cvs-el.cvs-media');

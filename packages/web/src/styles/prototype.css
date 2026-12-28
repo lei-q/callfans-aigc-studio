@@ -1108,7 +1108,14 @@ body.cvs-acting .cvs-el { cursor: grabbing; }
   opacity: 0; transition: opacity .16s; pointer-events: none;
 }
 .cvs-media:hover .cvs-cap, .cvs-media.sel .cvs-cap { opacity: 1; }
-.cvs-el.sel { border-color: var(--primary); box-shadow: 0 0 0 2px var(--primary-soft), var(--shadow-md); }
+.cvs-el.sel { border-color: var(--primary); }
+/* 抵消画布缩放，让选中边框在屏幕上保持同样的粗细。 */
+.cvs-world .cvs-el.sel:not(.editing) {
+  --cvs-selection-gap: calc(2px * var(--cvs-inverse-zoom, 1));
+  outline: calc(3px * var(--cvs-inverse-zoom, 1)) solid var(--primary);
+  outline-offset: var(--cvs-selection-gap);
+  box-shadow: 0 0 0 var(--cvs-selection-gap) var(--surface), var(--shadow-md);
+}
 .cvs-kind {
   position: absolute; left: 5px; top: 5px; width: 18px; height: 18px; border-radius: 5px;
   display: grid; place-items: center; color: #fff; opacity: .9;
@@ -1300,7 +1307,7 @@ body.cvs-dragging .cvs-inbox-card { cursor: grabbing; }
 /* ---------- 29. 画布：框选 / 右键菜单 ---------- */
 .cvs-marquee {
   position: absolute; z-index: 7; pointer-events: none;
-  border: 1px solid var(--primary); background: rgba(79, 70, 229, .10);
+  border: 2px solid var(--primary); background: rgba(79, 70, 229, .14);
   border-radius: 2px;
 }
 body.cvs-space .cvs-viewport { cursor: grab; }
@@ -1372,7 +1379,6 @@ body.cvs-panning .cvs-viewport, body.cvs-panning .cvs-el { cursor: grabbing; }
 .cvs-draw .cvs-draw-hit { pointer-events: stroke; }
 .cvs-draw .cvs-el-ops, .cvs-draw .cvs-grip { pointer-events: auto; }
 .cvs-draw-svg { width: 100%; height: 100%; display: block; pointer-events: none; overflow: visible; }
-.cvs-draw.sel { box-shadow: 0 0 0 1px var(--primary); border-radius: 6px; }
 
 .cvs-pen-preview { position: absolute; inset: 0; pointer-events: none; z-index: 9; width: 100%; height: 100%; }
 body.cvs-marqueeing .cvs-viewport, body.cvs-acting .cvs-viewport.pen-on { cursor: crosshair; }
@@ -1635,7 +1641,6 @@ body.cvs-acting .cvs-group-head { cursor: grabbing; }
   border-radius: 10px; background: var(--surface); border: 1px solid var(--border);
   box-shadow: 0 2px 10px rgba(15, 17, 26, .12); overflow: hidden;
 }
-.cvs-node.sel { border-color: var(--primary); box-shadow: 0 0 0 2px var(--primary-soft), var(--shadow-md); }
 .cvs-node-text {
   width: 100%; height: 100%; border: 0; outline: none; resize: none; background: transparent;
   padding: 10px 11px; font-family: inherit; font-size: 12.5px; line-height: 1.6; color: var(--t1);
@@ -1808,12 +1813,8 @@ body.cvs-acting .agent-float .agent-head { cursor: grabbing; }
 .studio-split.form-closed.cvs-closed { grid-template-columns: 46px 42px; }
 
 /* ---------- 46. 文字：就是文字 ---------- */
-/* 不画框、不铺底、不给手柄。宽度由内容决定，长过 TEXT_MAX_W 才折行。
-   选中与否靠底部操作条和光标体现，文字本身不带任何容器感。 */
-/* 选择器要压过 .cvs-el.sel 的那圈高亮，否则选中时又冒出个框 */
-.cvs-el.cvs-text,
-.cvs-el.cvs-text.sel,
-.cvs-el.cvs-text.editing {
+/* 文字宽度由内容决定，选中后显示轮廓，编辑时只留文字。 */
+.cvs-el.cvs-text {
   background: transparent; border: 0; box-shadow: none; outline: none;
 }
 .cvs-el.cvs-text { width: max-content; max-width: 420px; }

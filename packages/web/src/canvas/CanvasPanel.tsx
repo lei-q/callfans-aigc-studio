@@ -67,9 +67,13 @@ function OpenCanvas() {
   const items = board.items;
   const media = items.filter((i) => i.kind !== 'draw').length;
 
-  /* ---------------- 视口：平移缩放只改 transform，不重渲染 ---------------- */
+  /* ---------------- 视口：平移缩放直接更新样式，不重渲染 ---------------- */
   const applyView = (v: CanvasView) => {
-    if (worldRef.current) worldRef.current.style.transform = `translate(${v.x}px, ${v.y}px) scale(${v.k})`;
+    const world = worldRef.current;
+    if (world) {
+      world.style.transform = `translate(${v.x}px, ${v.y}px) scale(${v.k})`;
+      world.style.setProperty('--cvs-inverse-zoom', String(1 / v.k));
+    }
     if (gridRef.current) Object.assign(gridRef.current.style, gridStyle(v));
     if (zoomRef.current) zoomRef.current.textContent = `${Math.round(v.k * 100)}%`;
   };
