@@ -142,7 +142,7 @@ export class Updater {
    */
   private async fetchLatest(): Promise<{ version: string; assets: UpdateAsset[]; pageUrl?: string }> {
     const ua = `AIGC-Studio-Updater/${app.getVersion()}`;
-    let apiFail = '';
+    let apiFail: string;
     try {
       const res = await net.fetch(API_LATEST, {
         headers: { Accept: 'application/vnd.github+json', 'User-Agent': ua, 'X-GitHub-Api-Version': '2022-11-28' },
@@ -172,7 +172,7 @@ export class Updater {
       return { version, assets, pageUrl: page.url };
     } catch (e) {
       if ((e as Error).message === '还没有发布版本') throw e;
-      throw new Error(`${apiFail}；改用网页地址也失败：${(e as Error).message}。请检查网络或代理能否访问 github.com，或到 Release 页面手动下载`);
+      throw new Error(`${apiFail}；改用网页地址也失败：${(e as Error).message}。请检查网络或代理能否访问 github.com，或到 Release 页面手动下载`, { cause: e });
     }
   }
 
