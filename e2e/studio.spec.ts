@@ -827,6 +827,7 @@ test('画幅、自定义运镜、原图参考拖入与调整顺序，参数立�
   await page.getByRole('button', { name: '自定义', exact: true }).click();
   const camera = page.getByRole('textbox', { name: '自定义运镜' });
   await expect(camera).toHaveValue('');
+  expect((await camera.boundingBox())!.width).toBeGreaterThan(200);
   await camera.pressSequentially('固定机位后缓慢推进');
   await page.reload();
   await expect(camera).toHaveValue('固定机位后缓慢推进');
@@ -876,6 +877,11 @@ test('四角缩放、批量发散逐图提交和记住上次方向', async ({ pa
 });
 
 test('本地图片裁切选项默认空白并记住上次选择', async ({ page }) => {
+  /* 其他用例也会保存比例；从空的裁切偏好验证首次打开的状态。 */
+  await expect(await page.request.put('/api/ui', {
+    headers: { 'x-aigc-client': '1' },
+    data: { cropRatios: [] },
+  })).toBeOK();
   await open(page);
   await page.keyboard.press('ControlOrMeta+a');
   await page.keyboard.press('Delete');

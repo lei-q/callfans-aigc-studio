@@ -517,7 +517,7 @@ function Params({ t }: { t: MediaType }) {
               st.params.video.cam = camera;
             })}>{camera}</button>)}
           </div>
-          {s.customCamera && <input className="form-input" aria-label="自定义运镜" placeholder="自定义运镜，可留空" maxLength={200} value={p.cam ?? ''} onChange={(event) => setParam('cam', event.target.value)} />}
+          {s.customCamera && <input className="form-input cam-input" aria-label="自定义运镜" placeholder="自定义运镜，可留空" maxLength={200} value={p.cam ?? ''} onChange={(event) => setParam('cam', event.target.value)} />}
         </div>
       </>
     );
