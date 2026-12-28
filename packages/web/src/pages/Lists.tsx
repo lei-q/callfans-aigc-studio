@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react';
 import type { Job, Result } from '@aigc/shared';
 import { TYPES, mmss, paramsBrief, pointsOf, pointsText, promptBrief, round2, timeLabel } from '@aigc/shared';
 import { DangerButton, Empty, Icon, MediaThumb, ProjectMini, StatusChip, TaskIc, Wave, useMediaAr } from '../components/common';
-import { JobImagePreview } from '../components/JobImagePreview';
+import { ImagePreview } from '../components/ImagePreview';
 import { setState, useStore } from '../store';
 import {
   adoptAll,
@@ -148,7 +148,7 @@ export function JobsPage() {
         <Icon name="alert" />
         <span>点任意一行可展开，查看失败原因、修复建议与该任务的产出。</span>
       </div>
-      {preview && <JobImagePreview image={preview} close={() => setPreview(null)} />}
+      {preview && <ImagePreview image={preview} close={() => setPreview(null)} />}
     </div>
   );
 }

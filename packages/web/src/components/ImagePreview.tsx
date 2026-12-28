@@ -3,7 +3,7 @@ import type { Result } from '@aigc/shared';
 import { clamp } from '@aigc/shared';
 import { Icon } from './common';
 
-export function JobImagePreview({ image, close }: { image: Result; close: () => void }) {
+export function ImagePreview({ image, close }: { image: Result; close: () => void }) {
   const dialog = useRef<HTMLDialogElement>(null);
   const drag = useRef<{ x: number; y: number } | null>(null);
   const [zoom, setZoom] = useState(1);
@@ -21,8 +21,14 @@ export function JobImagePreview({ image, close }: { image: Result; close: () => 
   }, []);
 
   return (
-    <dialog className="job-image-preview" ref={dialog} aria-label="图片预览" onCancel={(event) => { event.preventDefault(); close(); }}>
-      <div className="job-preview-toolbar">
+    <dialog
+      className="image-preview"
+      ref={dialog}
+      aria-label="图片预览"
+      onKeyDown={(event) => { if (event.key === 'Escape') event.stopPropagation(); }}
+      onCancel={(event) => { event.preventDefault(); close(); }}
+    >
+      <div className="image-preview-toolbar">
         <strong className="name-text">{image.title}</strong>
         <span className="grow" />
         <button className="btn sm ghost" aria-label="缩小" onClick={() => change(1 / 1.25)}>−</button>
@@ -31,7 +37,7 @@ export function JobImagePreview({ image, close }: { image: Result; close: () => 
         <button className="icon-btn" aria-label="关闭图片预览" onClick={close}><Icon name="x" /></button>
       </div>
       <div
-        className={`job-preview-image ${zoom > 1 ? 'zoomed' : ''}`}
+        className={`image-preview-stage ${zoom > 1 ? 'zoomed' : ''}`}
         onWheel={(event) => change(event.deltaY < 0 ? 1.15 : 1 / 1.15)}
         onPointerDown={(event) => {
           if (zoom <= 1 || event.button !== 0) return;

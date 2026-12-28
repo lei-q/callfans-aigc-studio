@@ -60,6 +60,7 @@ import { togglePlay } from '../store/player';
 import { balance, dailyFreeLeft, jobById, libResults, modelOf, payChannels, queueJobs, resultById, topupOpen } from '../store/selectors';
 import { cssOfEdit, pickFiles } from '../lib/util';
 import { DangerButton, Empty, Icon, MediaThumb, ProjectMini, StatusChip, TaskIc, TypeChip, Wave } from '../components/common';
+import { ImagePreview } from '../components/ImagePreview';
 
 export function Drawer() {
   const d = useStore((s) => s.drawer);
@@ -71,7 +72,7 @@ export function Drawer() {
     <>
       <div className="overlay" onClick={closeDrawer} />
       <aside className="drawer">
-        {d.type === 'result' && <ResultDrawer id={d.id!} />}
+        {d.type === 'result' && <ResultDrawer key={d.id} id={d.id!} />}
         {d.type === 'help' && <HelpDrawer />}
         {d.type === 'queue' && <QueueDrawer />}
         {d.type === 'ref-add' && <RefAddDrawer />}
@@ -105,6 +106,7 @@ function Head({ ic, icCls, title, sub, children }: { ic?: string; icCls?: string
 
 function ResultDrawer({ id }: { id: string }) {
   const s = useStore();
+  const [preview, setPreview] = useState(false);
   const r = resultById(s, id);
   if (!r) return <Head title="产出不存在" />;
   const j = jobById(s, r.job);
@@ -136,7 +138,9 @@ function ResultDrawer({ id }: { id: string }) {
           <div className="stage">
             <div className={`stage-media ${playing ? 'playing' : ''}`}>
               {r.type === 'image' ? (
-                <img src={r.src} alt={r.title} style={cssOfEdit(r.edit?.css)} />
+                <button type="button" className="stage-preview-button" aria-label={`查看原图 ${r.title}`} onClick={() => setPreview(true)}>
+                  <img src={r.src} alt={r.title} style={cssOfEdit(r.edit?.css)} />
+                </button>
               ) : r.type === 'video' ? (
                 <video src={r.src} controls playsInline style={{ width: '100%', height: '100%', objectFit: 'contain', background: '#000' }} />
               ) : (
@@ -161,8 +165,9 @@ function ResultDrawer({ id }: { id: string }) {
             )}
           </div>
           <div className="tiny dim" style={{ marginTop: 6 }}>
-            {r.type === 'image' ? '原件已保存在本机，可直接下载或带去继续生成。' : '原件已保存在本机，可直接播放与下载。'}
+            {r.type === 'image' ? '点击图片可放大。原件已保存在本机，可直接下载或带去继续生成。' : '原件已保存在本机，可直接播放与下载。'}
           </div>
+          {r.type === 'image' && preview && <ImagePreview image={r} close={() => setPreview(false)} />}
         </div>
 
         <div className="d-section">

@@ -924,21 +924,20 @@ function CanvasFoot({ zoomRef }: { zoomRef: React.RefObject<HTMLSpanElement | nu
   const unsaved = sel.filter((i) => i.rid && !savedToLib(s, i.rid)).length;
   return (
     <div className={hasSelection ? 'cvs-foot on' : 'cvs-foot'}>
-      {hasSelection ? (
-        <span className="cvs-foot-count">
-          {group ? '组内' : '已选'} <b className="num">{sel.length}</b> 项
-        </span>
-      ) : (
-        <>
+      <div className="cvs-foot-info">
+        {/* 保持节点常驻，由 applyView 同步更新百分比和画布。 */}
+        <span className="cvs-zoom num" ref={zoomRef} title="画布缩放比例" />
+        {hasSelection ? (
+          <span className="cvs-foot-count">
+            {group ? '组内' : '已选'} <b className="num">{sel.length}</b> 项
+          </span>
+        ) : (
           <span className="cvs-foot-hint">
             <Icon name="target" />
             拖空白处框选 · 空格拖动画布 · Delete 删除 · 滚轮缩放
           </span>
-          <span className="grow" />
-        </>
-      )}
-      {/* 保持节点常驻，由 applyView 同步更新百分比和画布。 */}
-      <span className="cvs-zoom num" ref={zoomRef} />
+        )}
+      </div>
       {hasSelection && <button className="btn sm ghost cvs-clear" onClick={op.clearSel}>
         <Icon name="x" />
         取消选择

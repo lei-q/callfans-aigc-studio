@@ -188,6 +188,11 @@ test('画布缩放读数实时同步，旧保存返回时保留新的倍率', as
   await expect.poll(readZoom).toEqual({ percent: 1, label: '1%' });
   await page.locator('[title="适应窗口（F）"]').click();
   await expect.poll(readZoom).toEqual({ percent: 100, label: '100%' });
+
+  await page.setViewportSize({ width: 2560, height: 1080 });
+  const agent = await page.locator('.agent-fab').boundingBox();
+  const zoom = await page.locator('.cvs-zoom').boundingBox();
+  expect(zoom!.x + zoom!.width).toBeLessThan(agent!.x);
 });
 
 test('充值：自定义金额可以是任意正整数', async ({ page }) => {
@@ -248,6 +253,18 @@ test('任务记录：放大原图、批量导出，移除的产出也可以放�
   await expect(page.getByRole('button', { name: '适应窗口' })).toHaveText('125%');
   await page.keyboard.press('Escape');
   await expect(page.getByRole('dialog', { name: '图片预览' })).toHaveCount(0);
+
+  await page.locator('.jobs-table [title="详情"]').first().click();
+  const drawer = page.locator('.drawer');
+  await drawer.getByRole('button', { name: /查看原图/ }).click();
+  const preview = page.getByRole('dialog', { name: '图片预览' });
+  await preview.getByRole('button', { name: '放大', exact: true }).click();
+  await expect(preview.getByRole('button', { name: '适应窗口' })).toHaveText('125%');
+  await page.keyboard.press('Escape');
+  await expect(preview).toHaveCount(0);
+  await expect(drawer).toBeVisible();
+  await drawer.locator('.drawer-close').click();
+
   const picks = page.locator('.jobs-table .t-row input:enabled');
   await picks.nth(0).check();
   await picks.nth(1).check();
@@ -331,6 +348,21 @@ test('画布：框选、右键对齐、连线、撤销，刷新后仍在', async
   await expect(world.locator('.cvs-el')).toHaveCount(0);
   await page.keyboard.press('ControlOrMeta+z');
   await expect(world.locator('.cvs-el')).toHaveCount(n);
+  await page.keyboard.press('f');
+
+  await world.locator('.cvs-media').first().click();
+  const zoomLabel = page.locator('.cvs-zoom');
+  const selectedZoom = await zoomLabel.innerText();
+  await page.getByRole('button', { name: '取消选择' }).click();
+  await expect(zoomLabel).toHaveCount(1);
+  await expect(zoomLabel).toHaveText(selectedZoom);
+  await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+  await page.mouse.wheel(0, 100);
+  await expect(zoomLabel).not.toHaveText(selectedZoom);
+  await expect.poll(async () => {
+    const scale = await world.evaluate((element) => new DOMMatrixReadOnly(getComputedStyle(element).transform).a);
+    return await zoomLabel.textContent() === Math.round(scale * 100) + '%';
+  }).toBe(true);
   await page.keyboard.press('f');
 
   /* 生成的图本来排成一行、顶部已对齐：先把第二张拖下去，后面的对齐才是一次真实改动 */
