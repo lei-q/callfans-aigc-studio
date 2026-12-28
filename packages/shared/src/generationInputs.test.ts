@@ -10,6 +10,21 @@ describe('生成参数', () => {
     expect(imagePrompt('做一个四宫格分镜').collage).toBe(true);
   });
 
+  it('清理句中和句尾的出图数量，保留画面里的数量和布局描述', () => {
+    expect(imagePrompt('咖啡杯，帮我生成四张图')).toEqual({ requestedCount: 4, collage: false, prompt: '咖啡杯' });
+    expect(imagePrompt('咖啡杯，帮我生成四张图，白底，不要四宫格')).toEqual({
+      requestedCount: 4,
+      collage: false,
+      prompt: '咖啡杯，白底，不要四宫格',
+    });
+    expect(imagePrompt('桌子，帮我生成四张图，墙上挂着四张照片').prompt).toBe('桌子，墙上挂着四张照片');
+    expect(imagePrompt('咖啡杯，生成两张四宫格图，白底')).toEqual({ requestedCount: 2, collage: true, prompt: '咖啡杯，四宫格图，白底' });
+    expect(imagePrompt('白底咖啡杯，请出4张').prompt).toBe('白底咖啡杯');
+    expect(imagePrompt('A cat, please create four photos. Soft light.').prompt).toBe('A cat. Soft light');
+    expect(imagePrompt('咖啡杯，四张照片挂在墙上')).toEqual({ requestedCount: undefined, collage: false, prompt: '咖啡杯，四张照片挂在墙上' });
+    expect(imagePrompt('生成四张 3.5D 咖啡海报').prompt).toBe('3.5D 咖啡海报');
+  });
+
   it('图像和视频都包含 3:4 与 4:3', () => {
     expect(imageSizeOf('3:4', '2k')).toBe('1536x2048');
     expect(imageSizeOf('4:3', '2k')).toBe('2048x1536');

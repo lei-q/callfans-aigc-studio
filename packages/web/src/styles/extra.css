@@ -284,7 +284,7 @@ button.avatar.sm { width: 28px; height: 28px; font-size: 12px; }
 .job-image-preview {
   width: min(94vw, 1500px); max-width: none; height: 90vh; max-height: none;
   padding: 0; border: 1px solid var(--border); border-radius: 14px;
-  background: var(--surface); color: var(--text); overflow: hidden;
+  background: var(--surface); color: var(--t1); overflow: hidden;
 }
 .job-image-preview::backdrop { background: rgba(19, 22, 32, .76); }
 .job-preview-toolbar { display: flex; gap: 8px; align-items: center; height: 52px; padding: 0 12px; border-bottom: 1px solid var(--border); }

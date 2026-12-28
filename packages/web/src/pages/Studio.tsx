@@ -66,7 +66,7 @@ export function Studio() {
   const T = TYPES[type];
   const editing = tab === 'edit';
   return (
-    <div className="page">
+    <div className={canvasOpen && !editing ? 'page studio-with-canvas' : 'page'}>
       <div className="studio-head">
         <TaskIc type={type} />
         <div className="page-title-block">

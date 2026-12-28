@@ -37,7 +37,7 @@ export function RegenModal() {
   const count = type === 'image' ? f.count || 1 : 1;
   const unit = singleUnitCost(type, f, model);
   const total = round1(unit * count);
-  const changed = job ? (['prompt', 'model', 'ratio', 'res', 'count', 'dur', 'vres', 'negative'] as const).filter((k) => (f[k] ?? '') !== (job[k] ?? '')) : [];
+  const changed = job ? (['prompt', 'model', 'ratio', 'res', 'count', 'dur', 'vres', 'cam', 'negative'] as const).filter((k) => (f[k] ?? '') !== (job[k] ?? '')) : [];
 
   const run = async () => {
     if (!f.prompt.trim()) return toast('warn', '提示词为空');
@@ -54,8 +54,8 @@ export function RegenModal() {
         refs: type === 'image' ? [{ src: it.src!, w: 0.75, kind: 'image', from: 'canvas', rid: it.rid, t: it.t }] : job?.refs || [],
         ratio: f.ratio,
         ...(type === 'image' ? { count: f.count || 1, res: f.res, seed: f.seed || undefined, format: f.format, refWeight: f.refWeight } : {}),
-        ...(type === 'video' ? { dur: f.dur, cam: f.cam, loop: f.loop, firstFrame: f.firstFrame, videoRefMode: f.videoRefMode, vres: f.vres } : {}),
-        name: `改参数 · ${changed.length ? changed.map((k) => ({ prompt: '提示词', model: '模型', ratio: '比例', res: '分辨率', count: '数量', dur: '时长', vres: '清晰度', negative: '负面词' })[k]).join('/') : it.t || '当前素材'}`.slice(0, 80),
+        ...(type === 'video' ? { dur: f.dur, cam: f.cam?.trim() || undefined, loop: f.loop, firstFrame: f.firstFrame, videoRefMode: f.videoRefMode, vres: f.vres } : {}),
+        name: `改参数 · ${changed.length ? changed.map((k) => ({ prompt: '提示词', model: '模型', ratio: '比例', res: '分辨率', count: '数量', dur: '时长', vres: '清晰度', cam: '运镜', negative: '负面词' })[k]).join('/') : it.t || '当前素材'}`.slice(0, 80),
         fromCvsId: it.id,
       };
       await api.post<{ jobs: Job[] }>('/api/jobs', { jobs: [body] });
@@ -146,6 +146,12 @@ export function RegenModal() {
             )}
           </div>
           {type === 'image' && <div className="tiny dim">本次使用当前选中的图片作为参考。</div>}
+          {type === 'video' && (
+            <label className="regen-f">
+              <span>运镜</span>
+              <input className="form-input" placeholder="例如缓慢推进，可留空" maxLength={200} value={f.cam ?? ''} onChange={(event) => set({ cam: event.target.value })} />
+            </label>
+          )}
         </div>
         <div className="modal-foot">
           <span className="tiny dim">{changed.length ? `改了 ${changed.length} 项` : '还没有改动（也可以原样再来一次）'} · 约 {total} 点</span>

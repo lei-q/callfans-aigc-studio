@@ -87,6 +87,10 @@ test('首启是干净的：没有示例数据，生成入口引导登录', async
   await expect(page.locator('.result-card')).toHaveCount(0);
   await page.locator('.side-item', { hasText: '创作' }).first().click();
   await expect(page.locator('.gen-btn', { hasText: '登录后生成' })).toBeVisible();
+
+  await page.setViewportSize({ width: 2560, height: 1080 });
+  const mainWidth = await page.locator('.main').evaluate((element) => element.clientWidth);
+  expect((await page.locator('.studio-with-canvas').boundingBox())!.width).toBeCloseTo(mainWidth, 0);
 });
 
 test('登录 → 支付宝扫码充值 → 余额到账', async ({ page }) => {
@@ -134,8 +138,10 @@ test('生成自动进画布，单图下载原文件，移除未保存的产出�
   await expect(page.locator('#cvsWorld .cvs-el.cvs-media.saved')).not.toHaveCount(0);
 
   await generate(page, '1 张');
-  await media.last().click();
-  await page.keyboard.press('Delete');
+  const count = await media.count();
+  await media.last().hover();
+  await media.last().locator('.cvs-del').click();
+  await expect(media).toHaveCount(count - 1);
   await page.locator('.side-item', { hasText: '素材库' }).click();
   await page.locator('.lib-tabs button', { hasText: '草稿箱' }).click();
   await expect(page.locator('.result-card.draft')).not.toHaveCount(0);
@@ -196,14 +202,17 @@ test('画布：框选、右键对齐、连线、撤销，刷新后仍在', async
   const vp = page.locator('#cvsViewport');
   const box = (await vp.boundingBox())!;
   await page.keyboard.press('f');
+  await expect(vp).toHaveCSS('cursor', 'crosshair');
 
   /* 空格拖动会平移画布。 */
   await page.mouse.move(box.x + 6, box.y + 6);
   await page.keyboard.down('Space');
+  await expect(vp).toHaveCSS('cursor', 'grab');
   await page.mouse.down();
   await page.mouse.move(box.x + 30, box.y + 30, { steps: 4 });
   await page.mouse.up();
   await page.keyboard.up('Space');
+  await expect(vp).toHaveCSS('cursor', 'crosshair');
   await expect(page.locator('#cvsWorld .cvs-el.sel')).toHaveCount(0);
   await page.keyboard.press('f');
 
@@ -832,6 +841,26 @@ test('画幅、自定义运镜、原图参考拖入与调整顺序，参数立�
   await page.reload();
   await expect(camera).toHaveValue('固定机位后缓慢推进');
   await expect(page.getByRole('button', { name: '竖版 3:4', exact: true })).toHaveClass(/on/);
+
+  await ensureLogin(page);
+  await topup(page, '支付宝');
+  const media = page.locator('#cvsWorld .cvs-media');
+  const before = await media.count();
+  await page.locator('.composer-card textarea').first().fill('围绕咖啡杯拍摄');
+  await page.locator('.gen-btn').click();
+  await expect(media).toHaveCount(before + 1, { timeout: 30_000 });
+  await page.keyboard.press('f');
+  await media.last().click({ button: 'right' });
+  await page.locator('.cvs-menu-item', { hasText: '改参数再生成' }).click();
+  const regen = page.locator('.regen-modal');
+  const regenCamera = regen.getByRole('textbox', { name: '运镜', exact: true });
+  await expect(regenCamera).toHaveValue('固定机位后缓慢推进');
+  await regenCamera.fill('低角度环绕');
+  const submitted = page.waitForRequest((request) => request.url().endsWith('/api/jobs') && request.method() === 'POST');
+  await regen.getByRole('button', { name: '重新生成' }).click();
+  expect((await submitted).postDataJSON().jobs[0]).toMatchObject({ type: 'video', cam: '低角度环绕', name: '改参数 · 运镜' });
+  await expect(media).toHaveCount(before + 2, { timeout: 30_000 });
+
   await page.locator('.side-item', { hasText: '图像创作' }).click();
   await expect(page.getByRole('button', { name: '4:3', exact: true })).toHaveClass(/on/);
 });

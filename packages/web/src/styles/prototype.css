@@ -234,6 +234,7 @@ a { color: inherit; text-decoration: none; }
 /* ---------- 4. 主区通用 ---------- */
 .main { min-width: 0; min-height: 0; overflow-y: auto; position: relative; }
 .page { padding: 16px 20px 40px; max-width: 1620px; margin: 0 auto; }
+.page.studio-with-canvas { max-width: none; }
 .toolbar { display: flex; align-items: center; gap: 12px; margin-bottom: 14px; flex-wrap: wrap; row-gap: 10px; }
 .toolbar .spacer { flex: 1; }
 .page-title-block { display: flex; flex-direction: column; gap: 2px; margin-right: 6px; }
@@ -1077,7 +1078,7 @@ body.drawer-open .toast-layer { left: 18px; }
 .cvs-head .icon-btn { flex: none; }
 
 .cvs-viewport {
-  position: relative; flex: 1; min-height: 0; overflow: hidden; cursor: grab;
+  position: relative; flex: 1; min-height: 0; overflow: hidden; cursor: crosshair;
   background: var(--surface-2); touch-action: none;
 }
 body.cvs-acting .cvs-viewport { cursor: grabbing; }
@@ -1090,7 +1091,7 @@ body.cvs-acting .cvs-viewport { cursor: grabbing; }
     linear-gradient(to bottom, #DBDFE9 1px, transparent 1px);
 }
 .cvs-world { position: absolute; left: 0; top: 0; width: 0; height: 0; transform-origin: 0 0; }
-.cvs-el { position: absolute; cursor: grab; }
+.cvs-el { --cvs-grip-size: 18px; position: absolute; cursor: grab; }
 body.cvs-acting .cvs-el { cursor: grabbing; }
 .cvs-media {
   border-radius: 9px; overflow: hidden; background: var(--surface-3);
@@ -1122,6 +1123,7 @@ body.cvs-acting .cvs-el { cursor: grabbing; }
 .cvs-kind.k-video { background: rgba(124, 92, 252, .9); }
 .cvs-kind.k-audio { background: rgba(46, 107, 230, .9); }
 .cvs-el-ops { position: absolute; right: 4px; top: 4px; display: flex; gap: 4px; z-index: 3; }
+.cvs-el:has(> .cvs-grip.ne) > .cvs-el-ops { right: calc(var(--cvs-grip-size) + 2px); }
 .cvs-op {
   width: 21px; height: 21px; border-radius: 6px; border: 0; padding: 0;
   background: rgba(23, 26, 35, .6); color: #fff; display: grid; place-items: center;
@@ -1273,7 +1275,7 @@ body.cvs-dragging .cvs-inbox-card { cursor: grabbing; }
 
 /* ---------- 28. 画布：缩放把手 / 整理 / 专注 ---------- */
 .cvs-grip {
-  position: absolute; width: 18px; height: 18px;
+  position: absolute; width: var(--cvs-grip-size); height: var(--cvs-grip-size);
   cursor: nwse-resize; opacity: 0; transition: opacity .16s; z-index: 4;
 }
 .cvs-el:hover .cvs-grip, .cvs-el.sel .cvs-grip { opacity: 1; }
@@ -1304,6 +1306,7 @@ body.cvs-dragging .cvs-inbox-card { cursor: grabbing; }
 }
 body.cvs-space .cvs-viewport { cursor: grab; }
 body.cvs-space .cvs-el { cursor: grab; }
+body.cvs-panning .cvs-viewport, body.cvs-panning .cvs-el { cursor: grabbing; }
 
 .cvs-menu {
   position: absolute; z-index: 20; min-width: 196px; padding: 4px;
