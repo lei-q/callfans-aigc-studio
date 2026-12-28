@@ -7,6 +7,7 @@ import { copyPromptOf, openResult, reuseParams } from '../store/actions';
 import { redo, undo } from '../store/data';
 import { boardOf, canvasItems, jobById, modelOf, resultById, savedToLib } from '../store/selectors';
 import { thumbOf } from '../lib/util';
+import { AgentTrigger } from './AgentDock';
 import { CanvasEl } from './CanvasEl';
 import { CVS_K_MAX, CVS_K_MIN, cvsCenter, cvsItemH, cvsItemW, gridStyle, linkMid, linkPath, resizeFromCorner, toWorld } from './geometry';
 import { menuItems } from './menu';
@@ -943,6 +944,7 @@ function CanvasFoot({ zoomRef }: { zoomRef: React.RefObject<HTMLSpanElement | nu
             拖空白处框选 · 空格拖动画布 · Delete 删除 · 滚轮缩放
           </span>
         )}
+        <AgentTrigger />
       </div>
       {hasSelection && <div className="cvs-use-row">
         {group && <>

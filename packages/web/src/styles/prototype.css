@@ -1154,15 +1154,14 @@ body.cvs-acting .cvs-el { cursor: grabbing; }
 .cvs-blank-d { font-size: 11.5px; color: var(--t3); line-height: 1.8; }
 
 .cvs-foot {
-  display: flex; align-items: center; gap: 8px; flex-wrap: wrap; row-gap: 8px; flex: none;
+  display: flex; flex-direction: column; gap: 8px; flex: none;
   padding: 9px 12px; border-top: 1px solid var(--border); background: var(--surface-2);
 }
 .cvs-foot.on {
   background: var(--surface); padding: 10px 12px;
-  flex-direction: column; flex-wrap: nowrap; align-items: stretch;
 }
-.cvs-foot-info { display: flex; align-items: center; gap: 8px; min-width: 0; }
-.cvs-foot.on .cvs-foot-info { flex-wrap: wrap; }
+.cvs-foot-info { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; min-width: 0; }
+.cvs-foot-info .agent-trigger { margin-inline-start: auto; }
 .cvs-foot.on .cvs-use-row { display: flex; align-items: center; gap: 7px; flex-wrap: wrap; }
 .cvs-foot-hint { display: inline-flex; align-items: center; gap: 6px; font-size: 11.5px; color: var(--t3); }
 .cvs-foot-hint .ic { width: 13px; height: 13px; }
@@ -1778,20 +1777,8 @@ body.cvs-acting .cvs-group-head { cursor: grabbing; }
 .form-strip .fs-go .ic { width: 14px; height: 14px; }
 .studio-split.form-closed .split-side { position: static; }
 
-/* ---------- 45. Agent 悬浮 ---------- */
-.agent-fab {
-  position: fixed; right: 20px; bottom: 20px; z-index: 62;
-  display: inline-flex; align-items: center; gap: 8px; height: 42px; padding: 0 16px 0 10px;
-  border: 1px solid var(--ai-border); border-radius: 999px; background: var(--surface);
-  box-shadow: 0 10px 28px rgba(15, 17, 26, .18); color: var(--t1);
-  font-family: inherit; font-size: 12.5px; font-weight: 650; cursor: pointer;
-  transition: transform .16s, box-shadow .16s;
-}
-.agent-fab:hover { transform: translateY(-1px); box-shadow: 0 14px 34px rgba(15, 17, 26, .22); }
-.agent-fab.docked { right: 16px; }
-.agent-fab .af-dot { width: 7px; height: 7px; border-radius: 50%; background: var(--ai); margin-left: -2px; }
-.agent-fab .agent-av { width: 26px; height: 26px; }
-
+/* ---------- 45. Agent 分析面板 ---------- */
+.agent-trigger { flex: none; }
 .agent-float {
   position: fixed; right: 20px; bottom: 20px; z-index: 61;
   width: 372px; max-height: min(74vh, 660px);

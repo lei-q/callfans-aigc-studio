@@ -28,7 +28,7 @@ import {
 } from '@aigc/shared';
 import { Icon, TaskIc, jobIconCls } from '../components/common';
 import { ReferenceInputs } from '../components/ReferenceInputs';
-import { AgentDock } from '../canvas/AgentDock';
+import { AgentDock, AgentTrigger } from '../canvas/AgentDock';
 import { CanvasPanel } from '../canvas/CanvasPanel';
 import { anchorApply, anchorToggle, toggleForm } from '../canvas/ops';
 import { setState, useStore } from '../store';
@@ -82,6 +82,7 @@ export function Studio() {
           <Icon name="clock" />
           队列{qN ? ` ${qN}` : ''}
         </button>
+        {!canvasOpen && !editing && <AgentTrigger />}
         <div className="studio-tabs">
           <button className={editing ? '' : 'on'} onClick={() => setState((s) => void (s.studioTab = 'gen'))}>
             <Icon name="wand" />

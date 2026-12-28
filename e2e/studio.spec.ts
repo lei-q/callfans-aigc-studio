@@ -190,9 +190,20 @@ test('画布缩放读数实时同步，旧保存返回时保留新的倍率', as
   await expect.poll(readZoom).toEqual({ percent: 100, label: '100%' });
 
   await page.setViewportSize({ width: 2560, height: 1080 });
-  const agent = await page.locator('.agent-fab').boundingBox();
+  const agent = await page.locator('.agent-trigger').boundingBox();
   const zoom = await page.locator('.cvs-zoom').boundingBox();
   expect(zoom!.x + zoom!.width).toBeLessThan(agent!.x);
+
+  const savedCanvasOpen = async () => {
+    const boot = await (await page.request.get('/api/bootstrap')).json();
+    return boot.ui.canvasOpen;
+  };
+  await page.locator('[title="收起画布"]').click();
+  await expect(page.locator('.studio-head .agent-trigger')).toBeVisible();
+  await expect.poll(savedCanvasOpen).toBe(false);
+  await page.locator('[title="展开画布"]').click();
+  await expect(page.locator('.cvs-foot .agent-trigger')).toBeVisible();
+  await expect.poll(savedCanvasOpen).toBe(true);
 });
 
 test('充值：自定义金额可以是任意正整数', async ({ page }) => {
@@ -388,7 +399,8 @@ test('画布：框选、右键对齐、连线、撤销，刷新后仍在', async
   await expect(page.locator('.toast', { hasText: '已对齐' })).toBeVisible();
 
   /* 撤销两步（先撤对齐、再撤连线），再重做一步 */
-  await page.mouse.click(box.x + box.width - 20, box.y + box.height - 20);
+  await vp.click({ position: { x: 8, y: 8 } });
+  await expect(selected).toHaveCount(0);
   await page.keyboard.press('ControlOrMeta+z');
   await expect(page.locator('#cvsLinks path.cvs-link')).toHaveCount(1);
   await page.keyboard.press('ControlOrMeta+z');
@@ -397,10 +409,10 @@ test('画布：框选、右键对齐、连线、撤销，刷新后仍在', async
   await expect(page.locator('#cvsLinks path.cvs-link')).toHaveCount(1);
 
   /* 新建文字并写字 */
-  await page.mouse.click(box.x + box.width - 30, box.y + box.height - 30, { button: 'right' });
+  await vp.click({ button: 'right', position: { x: 24, y: 36 } });
   await page.locator('.cvs-menu-item', { hasText: '新建文字' }).click();
   await page.keyboard.type('主视觉走暖橙');
-  await page.mouse.click(box.x + 20, box.y + box.height - 20);
+  await vp.click({ position: { x: 8, y: 8 } });
   await expect(page.locator('.cvs-text-body', { hasText: '主视觉走暖橙' })).toBeVisible();
 
   /* 画板持久化：等防抖写回后刷新 */
@@ -411,7 +423,7 @@ test('画布：框选、右键对齐、连线、撤销，刷新后仍在', async
   await expect(page.locator('.cvs-text-body', { hasText: '主视觉走暖橙' })).toBeVisible();
 
   /* Agent 读到文字与连线 */
-  await page.locator('.agent-fab').click();
+  await page.locator('.agent-trigger').click();
   await expect(page.locator('.agent-panel')).toContainText('主视觉走暖橙');
   await expect(page.locator('.agent-panel')).toContainText('条连线');
 
@@ -422,7 +434,7 @@ test('画布：框选、右键对齐、连线、撤销，刷新后仍在', async
     await els.first().click();
     const cancel = page.getByRole('button', { name: '取消选择' });
     const cancelBox = await cancel.boundingBox();
-    const agentBox = await page.locator('.agent-fab').boundingBox();
+    const agentBox = await page.locator('.agent-trigger').boundingBox();
     expect(cancelBox!.x + cancelBox!.width).toBeLessThan(agentBox!.x);
     await cancel.click();
     await expect(selected).toHaveCount(0);
@@ -438,6 +450,26 @@ test('素材库：批量下载；打包成帖、写配文、手机预览、导�
   await page.keyboard.press('ControlOrMeta+a');
   await page.locator('.cvs-foot .btn', { hasText: '保存到素材库' }).click();
   await expect(page.locator('.cvs-foot .btn', { hasText: '保存到素材库' })).toHaveCount(0);
+
+  /* 窄窗口中选两张已入库的图，Agent 入口与整排操作按钮分行。 */
+  const viewportSize = page.viewportSize()!;
+  await page.setViewportSize({ width: 1280, height: 800 });
+  await page.keyboard.press('f');
+  const saved = page.locator('#cvsWorld .cvs-media.saved');
+  await saved.first().click();
+  await saved.nth(1).click({ modifiers: ['Shift'] });
+  await expect(page.locator('#cvsWorld .cvs-media.saved.sel')).toHaveCount(2);
+  const agent = page.getByRole('button', { name: '分析选中 2', exact: true });
+  const agentBox = await agent.boundingBox();
+  for (const action of await page.locator('.cvs-foot .cvs-use-row button').all()) {
+    const box = await action.boundingBox();
+    expect(box!.y).toBeGreaterThanOrEqual(agentBox!.y + agentBox!.height);
+  }
+  await page.getByRole('button', { name: '适配平台', exact: true }).click();
+  const platforms = page.locator('.diverge-panel', { hasText: '适配多平台' });
+  await expect(platforms).toContainText('2 张图片');
+  await platforms.getByRole('button', { name: '取消', exact: true }).click();
+  await page.setViewportSize(viewportSize);
 
   await page.locator('.side-item', { hasText: '素材库' }).click();
   const picks = page.locator('.result-card .rc-pick');
@@ -790,7 +822,7 @@ test('Agent：能力卡、生成计划、改参数、确认后才建任务；计
   await media.first().click();
   await expect(media.first()).toHaveClass(/sel/);
 
-  await page.locator('.agent-fab').click();
+  await page.locator('.agent-trigger').click();
   await expect(page.locator('.agent-card')).toHaveCount(4);
 
   /* 能力卡：没选图时提示；选了图直接打开对应工具 */

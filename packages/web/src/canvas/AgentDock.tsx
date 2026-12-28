@@ -5,33 +5,33 @@ import { setState, useStore } from '../store';
 import { AgentPlanSection } from './AgentPlan';
 import { agentApply, agentClose, agentCopy, agentOpen, agentScopeAll } from './ops';
 
-/* Agent 是画布上的浮层：收起时是一颗悬浮球，展开时是可拖动、可停靠的面板 */
+export function AgentTrigger() {
+  const open = useStore((s) => s.agent.open);
+  const count = useStore((s) => s.canvasSel.length);
+  if (open) return null;
+  return (
+    <button
+      className="btn sm ai agent-trigger"
+      title={count ? `分析选中的 ${count} 个元素` : '让 Agent 看一遍画板'}
+      onClick={() => void agentOpen()}
+    >
+      <Icon name="sparkles" />
+      {count ? `分析选中 ${count}` : 'Agent'}
+    </button>
+  );
+}
+
+/* 入口在工具栏内，展开后的分析面板仍可拖动和停靠。 */
 export function AgentDock() {
   const agent = useStore((s) => s.agent);
   const docked = useStore((s) => s.agentDock);
   const pos = useStore((s) => s.agentPos);
-  const n = useStore((s) => s.canvasSel.length);
   const boxRef = useRef<HTMLDivElement>(null);
 
+  const r = agent.result;
+  if (!agent.open || !r) return null;
   const placed = !docked && pos;
   const style = placed ? { left: pos.x, top: pos.y } : undefined;
-
-  if (!agent.open) {
-    return (
-      <button
-        className={`agent-fab ${docked ? 'docked' : ''} ${placed ? 'placed' : ''}`}
-        style={style}
-        title={n ? `分析选中的 ${n} 个元素` : '让 Agent 看一遍画板'}
-        onClick={() => void agentOpen()}
-      >
-        <span className="agent-av">
-          <Icon name="sparkles" />
-        </span>
-        <span className="af-t">{n ? `分析选中 ${n}` : 'Agent'}</span>
-        {n > 0 && <span className="af-dot" />}
-      </button>
-    );
-  }
 
   /* 拖标题栏移动面板，松手后记住位置 */
   const onDragStart = (e: React.MouseEvent) => {
@@ -69,8 +69,6 @@ export function AgentDock() {
     document.addEventListener('mouseup', up);
   };
 
-  const r = agent.result;
-  if (!r) return null;
   const total = r.counts.media + r.counts.webs + r.counts.files + r.counts.draws + r.counts.posts + r.counts.nodes;
   const kws = [...new Set([...r.nodeTexts.map((t) => t.slice(0, 8)), ...r.topWords])].slice(0, 6);
   return (
