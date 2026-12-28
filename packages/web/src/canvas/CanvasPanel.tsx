@@ -928,9 +928,15 @@ function CanvasFoot({ zoomRef }: { zoomRef: React.RefObject<HTMLSpanElement | nu
         {/* 保持节点常驻，由 applyView 同步更新百分比和画布。 */}
         <span className="cvs-zoom num" ref={zoomRef} title="画布缩放比例" />
         {hasSelection ? (
-          <span className="cvs-foot-count">
-            {group ? '组内' : '已选'} <b className="num">{sel.length}</b> 项
-          </span>
+          <>
+            <span className="cvs-foot-count">
+              {group ? '组内' : '已选'} <b className="num">{sel.length}</b> 项
+            </span>
+            <button className="btn sm ghost cvs-clear" onClick={op.clearSel}>
+              <Icon name="x" />
+              取消选择
+            </button>
+          </>
         ) : (
           <span className="cvs-foot-hint">
             <Icon name="target" />
@@ -938,10 +944,6 @@ function CanvasFoot({ zoomRef }: { zoomRef: React.RefObject<HTMLSpanElement | nu
           </span>
         )}
       </div>
-      {hasSelection && <button className="btn sm ghost cvs-clear" onClick={op.clearSel}>
-        <Icon name="x" />
-        取消选择
-      </button>}
       {hasSelection && <div className="cvs-use-row">
         {group && <>
           <button className="btn sm soft" disabled={!sel.length} onClick={() => op.selectGroupMembers(group.id)}>选中组内素材</button>

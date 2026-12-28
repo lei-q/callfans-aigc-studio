@@ -414,6 +414,19 @@ test('画布：框选、右键对齐、连线、撤销，刷新后仍在', async
   await page.locator('.agent-fab').click();
   await expect(page.locator('.agent-panel')).toContainText('主视觉走暖橙');
   await expect(page.locator('.agent-panel')).toContainText('条连线');
+
+  await page.locator('.agent-head [title="收起"]').click();
+  for (const width of [1280, 2560]) {
+    await page.setViewportSize({ width, height: 1080 });
+    await page.keyboard.press('f');
+    await els.first().click();
+    const cancel = page.getByRole('button', { name: '取消选择' });
+    const cancelBox = await cancel.boundingBox();
+    const agentBox = await page.locator('.agent-fab').boundingBox();
+    expect(cancelBox!.x + cancelBox!.width).toBeLessThan(agentBox!.x);
+    await cancel.click();
+    await expect(selected).toHaveCount(0);
+  }
 });
 
 test('素材库：批量下载；打包成帖、写配文、手机预览、导出 zip', async ({ page }) => {
