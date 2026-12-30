@@ -227,10 +227,21 @@ test('生成自动进画布，单图下载原文件，移除未保存的产出�
 
   /* 新放进来的元素在最后：选中后保存到素材库 */
   const image = media.last();
+  const params = image.getByTitle('查看生成时的参数');
+  await page.mouse.move(0, 0);
+  await expect(params).toHaveCSS('opacity', '0');
+  await image.hover();
+  await expect(params).toHaveCSS('opacity', '1');
+  await expect(media.nth(-2).getByTitle('查看生成时的参数')).toHaveCSS('opacity', '0');
+  await params.click();
+  await expect(page.locator('.cvs-pop')).toContainText('生成参数');
+  await page.locator('.cvs-pop-head button').click();
   await image.click({ button: 'right', position: { x: 8, y: 8 } });
   const [download] = await Promise.all([page.waitForEvent('download'), page.locator('.cvs-menu-item', { hasText: '下载这个素材' }).click()]);
   expect(download.suggestedFilename()).toMatch(/\.(png|jpe?g|webp)$/i);
   await image.click();
+  await page.mouse.move(0, 0);
+  await expect(params).toHaveCSS('opacity', '0');
   await page.locator('.cvs-foot .btn', { hasText: '保存到素材库' }).click();
   await expect(page.locator('#cvsWorld .cvs-el.cvs-media.saved')).not.toHaveCount(0);
 

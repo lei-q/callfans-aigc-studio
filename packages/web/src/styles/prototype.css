@@ -1138,9 +1138,8 @@ body.cvs-acting .cvs-el { cursor: grabbing; }
 .cvs-op .ic { width: 11.5px; height: 11.5px; }
 .cvs-el:hover .cvs-op { opacity: 1; }
 .cvs-op:hover { background: rgba(23, 26, 35, .88); }
-/* 参数按钮常驻：这是「这张怎么来的」的固定入口，不该藏起来 */
-.cvs-el .cvs-param { opacity: .72; }
-.cvs-el:hover .cvs-param { opacity: 1; }
+.cvs-el:where(:not([data-media-type="image"])) .cvs-param { opacity: .72; }
+.cvs-el:hover .cvs-param, .cvs-el .cvs-param:focus-visible { opacity: 1; }
 .cvs-el .cvs-param:hover { background: var(--primary); }
 .cvs-el .cvs-del:hover { background: var(--red); }
 

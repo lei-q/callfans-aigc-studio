@@ -212,7 +212,7 @@ export const CanvasEl = memo(function CanvasEl({ it, idx, sel, saved, editing, a
   /* 有封面的视频（编辑器渲染出来的成品）也要能播：封面当 poster；src 不是视频文件（模拟产出）才退回静态图 */
   const showVideo = type === 'video' && !!it.src && (!it.thumb || /\.(mp4|webm|mov|m4v)(\?|#|$)/i.test(it.src));
   return (
-    <div className={cls('media', `${saved ? 'saved' : ''} ${anchor ? 'anchor' : ''}`)} data-id={it.id} style={common}>
+    <div className={cls('media', `${saved ? 'saved' : ''} ${anchor ? 'anchor' : ''}`)} data-id={it.id} data-media-type={type} style={common}>
       {showVideo ? (
         <MediaVideo id={it.id} src={it.src!} poster={it.thumb} ar={ar} />
       ) : type === 'audio' && !it.thumb ? (
